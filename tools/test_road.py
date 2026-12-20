@@ -16,7 +16,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = os.environ.get("P1_GODOT", r"E:\Godot\Godot_v4.7.2-stable_win64_console.exe")
-HEADLESS = ["road_compile", "road_network", "road_junction", "road_planner", "road_studio", "road_bench"]
+HEADLESS = [
+    "road_compile", "road_network", "road_junction", "road_snapper",
+    "road_lanes", "road_planner", "road_phase2", "road_interchange",
+    "road_studio", "road_bench",
+]
 RENDER = [
     ("desk", "1440x900", "zh"),
     ("narrow_zh", "844x390", "zh"),

@@ -12,6 +12,8 @@ var ts := PackedFloat32Array()
 var pts := PackedVector3Array()
 var dist := PackedFloat32Array()
 var length := 0.0
+var is_linear := false
+var _box := Rect2()
 
 
 func _init(a: Vector3, b: Vector3, c: Vector3, d: Vector3, step := 2.0) -> void:
@@ -20,22 +22,26 @@ func _init(a: Vector3, b: Vector3, c: Vector3, d: Vector3, step := 2.0) -> void:
 	p2 = c
 	p3 = d
 	var rough := a.distance_to(b) + b.distance_to(c) + c.distance_to(d)
-	var n := clampi(ceili(rough / step), 8, 512)
+	is_linear = b.distance_squared_to(a.lerp(d, 1.0 / 3.0)) < 1e-8 and c.distance_squared_to(a.lerp(d, 2.0 / 3.0)) < 1e-8
+	var n := 1 if is_linear else clampi(ceili(rough / step), 8, 512)
 	ts.resize(n + 1)
 	pts.resize(n + 1)
 	dist.resize(n + 1)
 	var total := 0.0
 	var last := a
+	var r := Rect2(Vector2(a.x, a.z), Vector2.ZERO)
 	for i in n + 1:
 		var t := float(i) / n
-		var p := Bezier.point(a, b, c, d, t)
+		var p := a.lerp(d, t) if is_linear else Bezier.point(a, b, c, d, t)
 		if i > 0:
 			total += p.distance_to(last)
 		ts[i] = t
 		pts[i] = p
 		dist[i] = total
+		r = r.expand(Vector2(p.x, p.z))
 		last = p
 	length = total
+	_box = r
 
 
 func _index(s: float) -> int:
@@ -127,7 +133,4 @@ func max_grade() -> float:
 
 
 func aabb() -> Rect2:
-	var r := Rect2(Vector2(pts[0].x, pts[0].z), Vector2.ZERO)
-	for p in pts:
-		r = r.expand(Vector2(p.x, p.z))
-	return r
+	return _box

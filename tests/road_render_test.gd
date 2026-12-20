@@ -1,11 +1,12 @@
 extends "res://tests/road_check.gd"
-## 带渲染截图：城市路口、高速立交与桥墩、幽灵预览（有效/无效）、窄屏与英文界面。
-## 用法：tools/test_road.py 以 OpenGL 窗口运行；截图写入 --out 指定目录（默认 res://.local/qa/road/）。
+## 带渲染截图：城市路口、分合流导流区、门式墩、桥/坡/隧道与地下视图、一键环岛、
+## 苜蓿叶与四层定向立交、幽灵预览（含平行路）、桌面与窄屏中英布局检查。
 
 const Studio = preload("res://road/app/road_studio.tscn")
 const Anchor = preload("res://road/build/anchor.gd")
 const Plan = preload("res://road/build/plan.gd")
 const Planner = preload("res://road/build/planner.gd")
+const Roundabout = preload("res://road/build/roundabout.gd")
 const Lang = preload("res://core/i18n.gd")
 
 var app
@@ -21,7 +22,7 @@ func _arg(name: String, fallback: String) -> String:
 
 
 func shot(name: String) -> void:
-	for i in 6:
+	for i in 5:
 		await process_frame
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
@@ -33,42 +34,55 @@ func shot(name: String) -> void:
 	print("shot ", name, " ", img.get_width(), "x", img.get_height())
 
 
-func road(a: Vector3, b: Vector3, profile: StringName, mode := Plan.Mode.STRAIGHT, extra := Vector3.ZERO, start_seg := false) -> Plan:
+func _anchor(p: Vector3) -> Anchor:
+	var net = app.net
+	for nid in net.nodes_near(p, 1.5):
+		if absf(net.nodes[nid].pos.y - p.y) < 0.6:
+			var a := Anchor.new()
+			a.kind = Anchor.Kind.NODE
+			a.node = nid
+			a.pos = net.nodes[nid].pos
+			return a
+	for sid in net.segments_near(p, 1.5):
+		var c: Vector3 = net.lut(sid).closest(p)
+		if c.y < 1.0 and absf(net.lut(sid).at_t(c.x).y - p.y) < 0.6:
+			var a := Anchor.new()
+			a.kind = Anchor.Kind.SEGMENT
+			a.seg = sid
+			a.t = c.x
+			a.pos = net.lut(sid).at_t(c.x)
+			return a
+	return Anchor.free_at(p)
+
+
+func road(a: Vector3, b: Vector3, profile: StringName, elbow := Vector3(INF, 0, 0),
+		elev_mode := &"auto", parallel := false, gap := 4.0) -> Plan:
 	var p := Plan.new()
 	p.profile = profile
-	p.mode = mode
-	p.start = _anchor(a, true)
-	p.end = _anchor(b, true)
-	if mode == Plan.Mode.CURVE:
-		p.elbow = extra
+	p.elev_mode = elev_mode
+	p.parallel = parallel
+	p.parallel_gap = gap
+	p.start = _anchor(a)
+	p.end = _anchor(b)
+	if elbow.x < INF:
+		p.mode = Plan.Mode.CURVE
+		p.elbow = elbow
 		p.has_elbow = true
-	elif mode == Plan.Mode.FREEFORM:
-		p.start_dir = extra
 	var ok := Planner.build(app.net, p)
-	check(ok, "demo road %s→%s %s %s" % [a, b, profile, str(p.errors)])
+	check(ok, "demo road %s->%s %s %s" % [a, b, profile, str(p.errors)])
 	return p
 
 
-func _anchor(p: Vector3, on_segment: bool) -> Anchor:
-	var net = app.net
-	var near: PackedInt32Array = net.nodes_near(p, 1.0)
-	if not near.is_empty() and absf(net.nodes[near[0]].pos.y - p.y) < 0.5:
-		var a := Anchor.new()
-		a.kind = Anchor.Kind.NODE
-		a.node = near[0]
-		a.pos = net.nodes[near[0]].pos
-		return a
-	if on_segment:
-		for sid in net.segments_near(p, 1.0):
-			var c: Vector3 = net.lut(sid).closest(p)
-			if c.y < 0.5:
-				var a := Anchor.new()
-				a.kind = Anchor.Kind.SEGMENT
-				a.seg = sid
-				a.t = c.x
-				a.pos = net.lut(sid).at_t(c.x)
-				return a
-	return Anchor.free_at(p)
+func free_road(a: Vector3, b: Vector3, profile: StringName, start_dir: Vector3) -> Plan:
+	var p := Plan.new()
+	p.profile = profile
+	p.mode = Plan.Mode.FREEFORM
+	p.start = _anchor(a)
+	p.end = _anchor(b)
+	p.start_dir = start_dir
+	var ok := Planner.build(app.net, p)
+	check(ok, "demo free %s->%s %s %s" % [a, b, profile, str(p.errors)])
+	return p
 
 
 func cam(focus: Vector3, distance: float, yaw_deg: float, pitch_deg: float) -> void:
@@ -79,29 +93,87 @@ func cam(focus: Vector3, distance: float, yaw_deg: float, pitch_deg: float) -> v
 	app.rig.apply()
 
 
-func build_city() -> void:
-	road(Vector3(-320, 0, 0), Vector3(320, 0, 0), &"road_large")
+func _rot90(v: Vector3, k: int) -> Vector3:
+	var p := v
+	for _i in k:
+		p = Vector3(-p.z, p.y, p.x)
+	return p
+
+
+func build_city_and_roundabout() -> void:
+	road(Vector3(-300, 0, 0), Vector3(300, 0, 0), &"road_large")
 	road(Vector3(0, 0, -220), Vector3(0, 0, 220), &"road_medium")
-	road(Vector3(-160, 0, -180), Vector3(-160, 0, 0), &"road_small", Plan.Mode.STRAIGHT, Vector3.ZERO, true)
-	road(Vector3(150, 0, 0), Vector3(260, 0, -170), &"road_small", Plan.Mode.STRAIGHT, Vector3.ZERO, true)
-	road(Vector3(0, 0, 130), Vector3(190, 0, 210), &"road_small", Plan.Mode.CURVE, Vector3(120, 0, 130), true)
-	# 五岔路口
-	var c := Vector3(-160, 0, 160)
-	for k in 5:
-		var ang := deg_to_rad(18.0 + k * 72.0)
-		road(c, c + Vector3(cos(ang), 0, sin(ang)) * 90.0, &"road_small" if k % 2 else &"road_medium")
-	road(Vector3(60, 0, -60), Vector3(120, 0, -140), &"oneway_small")
+	road(Vector3(-160, 0, -180), Vector3(-160, 0, 0), &"road_small")
+	road(Vector3(150, 0, 0), Vector3(260, 0, -170), &"road_small")
+	road(Vector3(0, 0, 130), Vector3(190, 0, 210), &"road_small", Vector3(120, 0, 130))
+	# 在 (-160, 0, 160) 建十字后一键改造为环岛（E-06）
+	var rc := Vector3(-160, 0, 160)
+	road(rc + Vector3(-120, 0, 0), rc + Vector3(120, 0, 0), &"road_medium")
+	road(rc + Vector3(0, 0, -120), rc + Vector3(0, 0, 120), &"road_medium")
+	var cn: int = app.net.nodes_near(rc, 1.0)[0]
+	var rs := Roundabout.Spec.new()
+	rs.target_node = cn
+	rs.radius = 36.0
+	rs.profile = &"oneway_small"
+	var rp := Roundabout.build(app.net, rs)
+	check(rp.ok, "demo roundabout conversion " + str(rp.errors))
 
 
-func build_highway() -> void:
-	var o := Vector3(900, 0, 0)
-	# 右侧通行：东行（+X）在南（z 大），西行在北
-	road(o + Vector3(-330, 0, 24), o + Vector3(330, 0, 24), &"highway")
-	road(o + Vector3(330, 0, 0), o + Vector3(-330, 0, 0), &"highway")
-	# 高架南行主线（12 m）跨过地面高速
-	road(o + Vector3(0, 12, -330), o + Vector3(0, 12, 330), &"highway")
-	# 右出匝道：从东行主线分出，爬升后汇入高架南行主线
-	road(o + Vector3(-200, 0, 24), o + Vector3(0, 12, 224), &"ramp", Plan.Mode.CURVE, o + Vector3(-40, 6, 64))
+func build_features_showcase() -> void:
+	# 展区 A：高速分合流导流区（3->2+1）+ 3->4 过渡段（E-03、E-04）
+	var f := Vector3(850, 0, 0)
+	road(f + Vector3(-160, 0, 0), f + Vector3(-80, 0, 0), &"highway_4")
+	road(f + Vector3(-80, 0, 0), f + Vector3(0, 0, 0), &"highway")
+	road(f + Vector3(0, 0, 0), f + Vector3(160, 0, 0), &"highway_2")
+	road(f + Vector3(0, 0, 0), f + Vector3(140, 0, 56), &"ramp", f + Vector3(70, 0, 24))
+	# 展区 B：门式墩 + 钢拱桥 + 混凝土坡道 + 下沉隧道洞门与地下段（E-01、E-02）
+	var m := Vector3(850, 0, 220)
+	road(m + Vector3(-160, 0, 0), m + Vector3(160, 0, 0), &"highway")
+	# 斜跨门式墩（上层与下层夹角 ~22°）+ 钢拱桥跨段
+	road(m + Vector3(-110, 12, -50), m + Vector3(0, 12, 0), &"highway", Vector3(INF, 0, 0), &"elevated")
+	road(m + Vector3(0, 12, 0), m + Vector3(110, 12, 50), &"highway", Vector3(INF, 0, 0), &"bridge")
+	# 强制坡道挡墙 + 下沉进入地下隧道
+	road(m + Vector3(-160, 0, 90), m + Vector3(-70, 12, 90), &"highway", Vector3(INF, 0, 0), &"slope")
+	road(m + Vector3(-70, 12, 90), m + Vector3(20, 0, 90), &"highway", Vector3(INF, 0, 0), &"slope")
+	road(m + Vector3(20, 0, 90), m + Vector3(110, -12, 90), &"highway", Vector3(INF, 0, 0), &"auto")
+	road(m + Vector3(110, -12, 90), m + Vector3(200, -12, 90), &"highway", Vector3(INF, 0, 0), &"auto")
+
+
+func build_cloverleaf(o: Vector3) -> void:
+	road(o + Vector3(-380, 0, 10), o + Vector3(380, 0, 10), &"highway", Vector3(INF, 0, 0), &"auto", true, 4.0)
+	road(o + Vector3(-10, 12, -380), o + Vector3(-10, 12, 380), &"highway", Vector3(INF, 0, 0), &"auto", true, 4.0)
+	for k in 4:
+		var y0 := 0.0 if k % 2 == 0 else 12.0
+		var y1 := 12.0 - y0
+		road(o + _rot90(Vector3(-310, y0, 10), k), o + _rot90(Vector3(-10, y1, 310), k), &"ramp",
+			o + _rot90(Vector3(-175, 6.0, 175), k))
+		var p_a := o + _rot90(Vector3(65, y0, 10), k)
+		var p_b := o + _rot90(Vector3(145, lerpf(y0, y1, 0.33), 85), k)
+		var p_c := o + _rot90(Vector3(85, lerpf(y0, y1, 0.67), 145), k)
+		var p_d := o + _rot90(Vector3(10, y1, 65), k)
+		var s1 := road(p_a, p_b, &"ramp", o + _rot90(Vector3(145, lerpf(y0, y1, 0.16), 42), k))
+		free_road(p_b, p_c, &"ramp", s1.end_dir)
+		road(p_c, p_d, &"ramp", o + _rot90(Vector3(42, lerpf(y0, y1, 0.84), 145), k))
+
+
+func build_stack(o: Vector3) -> void:
+	road(o + Vector3(-440, 0, 10), o + Vector3(440, 0, 10), &"highway", Vector3(INF, 0, 0), &"auto", true, 4.0)
+	road(o + Vector3(-10, 12, -440), o + Vector3(-10, 12, 440), &"highway", Vector3(INF, 0, 0), &"auto", true, 4.0)
+	for k in 4:
+		var y0 := 0.0 if k % 2 == 0 else 12.0
+		var y1 := 12.0 - y0
+		var top_y := 22.0 if k % 2 == 0 else 32.0
+		road(o + _rot90(Vector3(-370, y0, 10), k), o + _rot90(Vector3(-10, y1, 370), k), &"ramp",
+			o + _rot90(Vector3(-190, 6.0, 190), k))
+		var p_start := o + _rot90(Vector3(-280, y0, 10), k)
+		var p_rise := o + _rot90(Vector3(-140, lerpf(y0, top_y, 0.62), 65), k)
+		var p_peak := o + _rot90(Vector3(55, top_y, -55), k)
+		var p_drop := o + _rot90(Vector3(65, lerpf(top_y, y1, 0.35), -140), k)
+		var p_end := o + _rot90(Vector3(10, y1, -280), k)
+		road(p_start, p_rise, &"ramp", o + _rot90(Vector3(-200, lerpf(y0, top_y, 0.28), 38), k))
+		road(p_rise, p_peak, &"ramp", o + _rot90(Vector3(-45, top_y, 45), k))
+		road(p_peak, p_drop, &"ramp", o + _rot90(Vector3(75, top_y, -75), k))
+		road(p_drop, p_end, &"ramp", o + _rot90(Vector3(38, lerpf(top_y, y1, 0.72), -200), k))
 
 
 func _cases() -> void:
@@ -115,9 +187,13 @@ func _cases() -> void:
 		var parts := size_arg.split("x")
 		get_root().size = Vector2i(int(parts[0]), int(parts[1]))
 		await process_frame
-	build_city()
-	build_highway()
+
+	build_city_and_roundabout()
+	build_features_showcase()
+	build_cloverleaf(Vector3(0, 0, -1000))
+	build_stack(Vector3(1100, 0, -1000))
 	check(app.net.check().is_empty(), "demo invariants " + str(app.net.check()))
+
 	var prefix := _arg("prefix", "desk")
 	# 布局：工具栏占比与热区（04 §7）
 	var vp: Vector2 = root.get_visible_rect().size
@@ -127,37 +203,53 @@ func _cases() -> void:
 	var smallest := Vector2(INF, INF)
 	for key in app.toolbar.buttons:
 		var b: Control = app.toolbar.buttons[key]
-		smallest = smallest.min(b.size)
+		if b.visible:
+			smallest = smallest.min(b.size)
 	check(smallest.x >= 48.0 and smallest.y >= 44.0, "smallest hot zone %s" % str(smallest))
 	print("layout viewport ", vp, " toolbar ", bar.size, " ratio ", snappedf(ratio, 0.01), " smallest button ", smallest)
 
-	cam(Vector3(-20, 0, 40), 520, -20, 58)
-	await shot(prefix + "_city_overview")
+	# 1. 城市十字与环岛改造
 	cam(Vector3(0, 0, 0), 150, -30, 48)
 	await shot(prefix + "_city_cross")
-	cam(Vector3(-160, 0, 160), 150, 15, 55)
-	await shot(prefix + "_five_way")
-	cam(Vector3(170, 0, -60), 170, -60, 45)
-	await shot(prefix + "_skew_and_oneway")
-	cam(Vector3(880, 6, -40), 420, -35, 38)
-	await shot(prefix + "_highway_overpass")
-	cam(Vector3(850, 6, -60), 160, -70, 25)
-	await shot(prefix + "_pillars_ramp")
-
-	# 幽灵：有效
+	cam(Vector3(-160, 0, 160), 185, -20, 56)
+	app.set_tool("roundabout")
+	await shot(prefix + "_roundabout_converted")
 	app.set_tool("road")
-	app.set_profile(&"road_medium")
-	cam(Vector3(160, 0, 100), 260, -20, 60)
+
+	# 2. 高速分合流导流区 + 4->3 过渡段
+	cam(Vector3(850, 0, 12), 140, -15, 58)
+	await shot(prefix + "_fork_gore")
+
+	# 3. 门式墩 + 钢拱桥 + 坡道挡墙 + 隧道洞门
+	cam(Vector3(865, 6, 255), 210, -40, 26)
+	await shot(prefix + "_portal_bridge_slope")
+
+	# 4. 地下视图（隧道管廊清晰可见）
+	app._underground_forced = true
+	app._sync_ui()
+	cam(Vector3(960, -4, 310), 170, -35, 35)
+	await shot(prefix + "_tunnel_underground")
+	app._underground_forced = false
+	app._sync_ui()
+
+	# 5. 完整苜蓿叶立交与四层定向立交
+	cam(Vector3(0, 6, -1000), 620, -30, 48)
+	await shot(prefix + "_cloverleaf")
+	cam(Vector3(1100, 14, -1000), 660, -35, 36)
+	await shot(prefix + "_stack_4level")
+
+	# 6. 平行路幽灵预览
+	app.set_tool("road")
+	app.set_profile(&"highway")
+	app._on_option("parallel", true)
+	cam(Vector3(160, 0, 110), 260, -20, 58)
 	var cam3: Camera3D = app.rig.cam
 	app.snapper.snapping = false
-	app.click_at(cam3.unproject_position(Vector3(100, 0, 60)))
-	app.pointer_at(cam3.unproject_position(Vector3(260, 0, 60)))
-	await shot(prefix + "_ghost_valid")
-	# 幽灵：无效（与已有道路平行重叠）
+	app.click_at(cam3.unproject_position(Vector3(110, 0, 75)))
+	app.pointer_at(cam3.unproject_position(Vector3(260, 0, 75)))
+	await shot(prefix + "_ghost_parallel")
 	app.secondary_at(Vector2.ZERO)
-	app.click_at(cam3.unproject_position(Vector3(30, 0, -5)))
-	app.pointer_at(cam3.unproject_position(Vector3(140, 0, -5)))
-	await shot(prefix + "_ghost_invalid")
-	app.secondary_at(Vector2.ZERO)
+	app._on_option("parallel", false)
+
 	print("render shots: ", shots)
 	print("view chunks ", app.view.chunk_count(), " entities ", app.view.entity_count(), " last rebuild ms ", app.view.stats.last_ms)

@@ -18,12 +18,18 @@ signal built(plan)
 
 var mode := Plan.Mode.STRAIGHT
 var profile: StringName = &"road_small"
+var elev_mode: StringName = &"auto"
 var elevation := 0.0
 var step := Tuning.ELEVATION_STEP_DEFAULT
 var anarchy := false
+var parallel := false
+var parallel_gap := Tuning.PARALLEL_GAP_DEFAULT
+var parallel_reverse := true
+var parallel_dy := 0.0
 ## 已放的点：[起点] 或 [起点, 折点]
 var points: Array = []
 var start_dir := Vector3.ZERO
+var companion_start: Anchor
 var hover: Anchor
 var plan: Plan
 var _last := [Vector3.ZERO, Vector3.FORWARD, Vector2.ZERO]
@@ -32,6 +38,7 @@ var _last := [Vector3.ZERO, Vector3.FORWARD, Vector2.ZERO]
 func deactivate() -> void:
 	points = []
 	start_dir = Vector3.ZERO
+	companion_start = null
 	hover = null
 	plan = null
 	super.deactivate()
@@ -56,7 +63,13 @@ func _start_dir() -> Vector3:
 func make_plan(end: Anchor) -> Plan:
 	var p := Plan.new()
 	p.profile = profile
+	p.elev_mode = elev_mode
 	p.anarchy = anarchy
+	p.parallel = parallel
+	p.parallel_gap = parallel_gap
+	p.parallel_reverse = parallel_reverse
+	p.parallel_dy = parallel_dy
+	p.companion_start = companion_start
 	p.start = points[0]
 	p.end = end
 	if mode == Plan.Mode.CURVE and points.size() == 2:
@@ -113,6 +126,7 @@ func release(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 	if points.is_empty():
 		points = [hover.copy()]
 		start_dir = Vector3.ZERO
+		companion_start = null
 		refresh()
 		return
 	if mode == Plan.Mode.CURVE and points.size() == 1:
@@ -130,6 +144,14 @@ func release(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 		a.pos = net.nodes[plan.end_node].pos
 		points = [a]
 		start_dir = plan.end_dir
+		if plan.parallel and plan.companion_end_node != 0 and net.nodes.has(plan.companion_end_node):
+			var ca := Anchor.new()
+			ca.kind = Anchor.Kind.NODE
+			ca.node = plan.companion_end_node
+			ca.pos = net.nodes[plan.companion_end_node].pos
+			companion_start = ca
+		else:
+			companion_start = null
 		built.emit(plan)
 	refresh()
 
@@ -140,13 +162,14 @@ func secondary(_origin: Vector3, _dir: Vector3, _mouse: Vector2) -> bool:
 	points.pop_back()
 	if points.is_empty():
 		start_dir = Vector3.ZERO
+		companion_start = null
 		view.clear_ghost()
 	refresh()
 	return true
 
 
 func change_elevation(direction: int) -> void:
-	elevation = clampf(snappedf(elevation + direction * step, 0.01), 0.0, Tuning.ELEVATION_MAX)
+	elevation = clampf(snappedf(elevation + direction * step, 0.01), Tuning.ELEVATION_MIN, Tuning.ELEVATION_MAX)
 	refresh()
 
 
@@ -154,8 +177,21 @@ func _fmt_len(m: float) -> String:
 	return "%.1f m · %.1f u" % [m, m / Tuning.UNIT]
 
 
+const MODE_LABELS := {
+	&"auto": "自动",
+	&"ground": "地面",
+	&"elevated": "高架",
+	&"bridge": "桥梁",
+	&"slope": "坡道",
+	&"tunnel": "隧道",
+}
+
+
 func _info_idle() -> void:
-	info = [[Text.t("标高") + " %.0f m" % elevation, WHITE]]
+	var line := "%s %.0f m · %s" % [Text.t("标高"), elevation, Text.t(MODE_LABELS.get(elev_mode, "自动"))]
+	if parallel:
+		line += " · " + Text.t("平行")
+	info = [[line, WHITE]]
 	if hover != null and hover.hint != "":
 		info.append([Text.t({"node": "吸附节点", "segment": "吸附道路", "angle": "角度吸附", "length": "长度吸附", "guide": "导向线", "guide2": "导向线交点"}.get(hover.hint, "")), WHITE])
 

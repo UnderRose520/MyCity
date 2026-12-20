@@ -1,5 +1,5 @@
 .godot/
 .local/
-build/
+/build/
 *.tmp
 *.log

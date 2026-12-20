@@ -41,7 +41,7 @@ static func _plane_hit(origin: Vector3, dir: Vector3, y: float) -> Variant:
 func _corridor(origin: Vector3, dir: Vector3) -> Rect2:
 	var box := Rect2()
 	var first := true
-	for y in [0.0, Tuning.ELEVATION_MAX]:
+	for y in [Tuning.ELEVATION_MIN, 0.0, Tuning.ELEVATION_MAX]:
 		var h = _plane_hit(origin, dir, y)
 		if h == null:
 			continue
@@ -92,12 +92,13 @@ func pick(origin: Vector3, dir: Vector3, mouse: Vector2, out: Dictionary = {}) -
 				continue
 			var q := Geometry2D.get_closest_point_to_segment(mouse, prev, cur)
 			var d := q.distance_to(mouse)
-			var limit := maxf(6.0, _px_radius(pts[i], hw))
+			var span := prev.distance_to(cur)
+			var w := prev.distance_to(q) / span if span > 1e-6 else 0.0
+			var at_p: Vector3 = pts[i - 1].lerp(pts[i], w)
+			var limit := maxf(6.0, _px_radius(at_p, hw))
 			if d <= limit and d / limit < best_score:
 				best_score = d / limit
 				best_seg = sid
-				var span := prev.distance_to(cur)
-				var w := prev.distance_to(q) / span if span > 1e-6 else 0.0
 				best_t = lerpf(lut.ts[i - 1], lut.ts[i], w)
 			prev = cur
 	if best_seg != 0:

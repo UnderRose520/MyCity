@@ -6,7 +6,7 @@ const Bezier = preload("res://road/core/bezier.gd")
 const Catalog = preload("res://road/core/catalog.gd")
 const Tuning = preload("res://road/core/tuning.gd")
 
-enum Kind { NONE, END, MIDDLE, TRANSITION, BEND, JUNCTION }
+enum Kind { NONE, END, MIDDLE, TRANSITION, BEND, JUNCTION, FORK, MERGE }
 
 
 ## 路段在节点处的一端。方向一律“从节点向外”。
@@ -46,6 +46,8 @@ class Shape extends RefCounted:
 	var ok := true
 	## 某端需要的裁切超过了路段允许的上限（路段太短，放不下路口）。
 	var cramped := false
+	## FORK / MERGE 节点的分合流结构：{trunk: End, left: End, right: End, gore_i: int, gore_j: int}
+	var fork_info: Dictionary = {}
 
 	func trim_of(sid: int) -> float:
 		return trims.get(sid, 0.0)
@@ -141,6 +143,8 @@ static func compute(net, nid: int) -> Shape:
 			shape.kind = Kind.TRANSITION
 		else:
 			shape.kind = Kind.BEND
+	elif n == 3 and _classify_fork_merge(net, shape):
+		pass
 	else:
 		shape.kind = Kind.JUNCTION
 	_solve_trims(net, shape)
@@ -175,6 +179,47 @@ static func compute(net, nid: int) -> Shape:
 	for e in shape.ends:
 		shape.trims[e.seg] = e.trim
 	return shape
+
+
+## 检测高速单向 1 进 2 出（FORK）或 2 进 1 出（MERGE）分合流节点。见 03 §2.1。
+static func _classify_fork_merge(net, shape: Shape) -> bool:
+	var ins := []
+	var outs := []
+	for e in shape.ends:
+		var prof = net.profile_of(e.seg)
+		if not prof.oneway or prof.category != "highway":
+			return false
+		if e.at_start:
+			outs.append(e)
+		else:
+			ins.append(e)
+	var is_fork := ins.size() == 1 and outs.size() == 2
+	var is_merge := ins.size() == 2 and outs.size() == 1
+	if not is_fork and not is_merge:
+		return false
+	var trunk: End = ins[0] if is_fork else outs[0]
+	var branches: Array = outs if is_fork else ins
+	var b0: End = branches[0]
+	var b1: End = branches[1]
+	# 两支相对于主干流向转角都须 < ~75°（点积 > 0.25）
+	if (-trunk.dir).dot(b0.dir) <= 0.25 or (-trunk.dir).dot(b1.dir) <= 0.25:
+		return false
+	var fwd: Vector3 = -trunk.dir if is_fork else trunk.dir
+	var r := Bezier.right_of(fwd)
+	var left_b: End = b0 if b0.dir.dot(r) <= b1.dir.dot(r) else b1
+	var right_b: End = b1 if left_b == b0 else b0
+	# 找出在 ends 排序中相面对的两支对 (gore_i, gore_j)
+	var gore_i := -1
+	var gore_j := -1
+	for i in 3:
+		var j := (i + 1) % 3
+		if shape.ends[i] != trunk and shape.ends[j] != trunk:
+			gore_i = i
+			gore_j = j
+			break
+	shape.kind = Kind.FORK if is_fork else Kind.MERGE
+	shape.fork_info = {"trunk": trunk, "left": left_b, "right": right_b, "gore_i": gore_i, "gore_j": gore_j}
+	return true
 
 
 ## 裁切上限：另一端不需要裁切（端头或中间节点）时可用几乎整段，
@@ -236,10 +281,22 @@ static func _solve_trims(net, shape: Shape) -> void:
 			continue
 		var si := (hit.x + hit.y) / (line_i.size() - 1) * ei.max_trim
 		var sj := (hit.z + hit.w) / (line_j.size() - 1) * ej.max_trim
-		var between := rad_to_deg(acos(clampf(ei.dir.dot(ej.dir), -1.0, 1.0)))
-		var fade := _fade(between)
-		cand[i] = maxf(cand[i], si + ei.corner * fade)
-		cand[j] = maxf(cand[j], sj + ej.corner * fade)
+		var is_gore: bool = (shape.kind == Kind.FORK or shape.kind == Kind.MERGE) and i == int(shape.fork_info.get("gore_i", -1))
+		if is_gore:
+			# 分/合流鼻端紧贴护栏交点，只留 1.2 m 鼻端圆角。见 03 §2.1。
+			cand[i] = maxf(cand[i], si + 1.2)
+			cand[j] = maxf(cand[j], sj + 1.2)
+		else:
+			var between := rad_to_deg(acos(clampf(ei.dir.dot(ej.dir), -1.0, 1.0)))
+			var fade := _fade(between)
+			cand[i] = maxf(cand[i], si + ei.corner * fade)
+			cand[j] = maxf(cand[j], sj + ej.corner * fade)
+	if shape.kind == Kind.FORK or shape.kind == Kind.MERGE:
+		# 主干端保留平缓导流裁切，使外缘护栏平滑过渡到匝道
+		var ti := shape.ends.find(shape.fork_info.trunk)
+		if ti >= 0:
+			var te: End = shape.ends[ti]
+			cand[ti] = maxf(cand[ti], minf(8.0, te.max_trim))
 	var floor_trim := Tuning.MIN_JUNCTION_TRIM if shape.kind == Kind.JUNCTION else 0.0
 	for i in n:
 		var e: End = shape.ends[i]

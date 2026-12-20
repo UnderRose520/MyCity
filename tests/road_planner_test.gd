@@ -149,9 +149,16 @@ func _cases() -> void:
 	var same := make(loose(Vector3(1, 0, 1)), loose(Vector3(1.1, 0, 1)))
 	Planner.preview(net, same)
 	check(same.errors.has("same_point"), "same point rejected")
-	var under := make(loose(Vector3(0, -3, 0)), loose(Vector3(60, 0, 0)))
+	var under := make(loose(Vector3(0, -40, 0)), loose(Vector3(60, -40, 0)))
 	Planner.preview(net, under)
-	check(under.errors.has("below_ground"), "below ground rejected")
+	check(under.errors.has("below_ground"), "below ELEVATION_MIN rejected")
+	var forced_ground := make(loose(Vector3(0, -6, 0)), loose(Vector3(60, -6, 0)))
+	forced_ground.elev_mode = &"ground"
+	Planner.preview(net, forced_ground)
+	check(forced_ground.errors.has("below_ground"), "forced ground below surface rejected")
+	var tunnel := make(loose(Vector3(0, -12, 0)), loose(Vector3(80, -12, 0)))
+	Planner.preview(net, tunnel)
+	check(tunnel.ok, "tunnel at -12 m builds ok")
 
 	# CS-052：角度过小
 	net = Network.new()

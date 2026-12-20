@@ -3,9 +3,12 @@ extends "res://road/tools/tool.gd"
 
 const Mat = preload("res://road/view/materials.gd")
 const Catalog = preload("res://road/core/catalog.gd")
+const Validator = preload("res://road/build/validator.gd")
 const Text = preload("res://road/core/text.gd")
 
 var profile: StringName = &"road_small"
+var elev_mode: StringName = &"auto"
+var anarchy := false
 var _target := 0
 var _dragging := false
 
@@ -24,19 +27,34 @@ func pointer(origin: Vector3, dir: Vector3, mouse: Vector2, pressed: bool) -> vo
 	view.clear_highlight()
 	info = []
 	if _target != 0 and net.segments.has(_target):
-		var same: bool = net.segments[_target].profile == profile
-		view.show_highlight(PackedInt32Array(), PackedInt32Array([_target]), Mat.HIGHLIGHT_UP)
+		var same_prof: bool = net.segments[_target].profile == profile
+		var same_mode: bool = elev_mode == &"auto" or net.segments[_target].mode == elev_mode
+		var errs := [] if same_prof else Validator.check_upgrade(net, _target, profile, anarchy)
+		var tint := Mat.HIGHLIGHT_DEL if not errs.is_empty() else Mat.HIGHLIGHT_UP
+		view.show_highlight(PackedInt32Array(), PackedInt32Array([_target]), tint)
+		for code in errs:
+			info.append([Validator.message(code), Color("ff6b5e")])
 		var name := Text.t(Catalog.get_profile(profile).name)
-		info = [[(Text.t("已是") + " " if same else Text.t("升级为") + " ") + name, Color("8ef0a8")]]
+		info.append([(Text.t("已是") + " " if same_prof and same_mode else Text.t("升级为") + " ") + name, Color("8ef0a8")])
 		if net.profile_of(_target).oneway:
 			info.append([Text.t("右键反向"), Color("f4f6f8")])
 
 
 func _upgrade(sid: int) -> void:
-	if not net.segments.has(sid) or net.segments[sid].profile == profile:
+	if not net.segments.has(sid):
+		return
+	var seg = net.segments[sid]
+	var change_prof: bool = seg.profile != profile
+	var change_mode: bool = elev_mode != &"auto" and seg.mode != elev_mode
+	if not change_prof and not change_mode:
+		return
+	if change_prof and not Validator.check_upgrade(net, sid, profile, anarchy).is_empty():
 		return
 	net.begin(Text.t("升级"))
-	net.set_profile(sid, profile)
+	if change_prof:
+		net.set_profile(sid, profile)
+	if change_mode:
+		net.set_mode(sid, elev_mode)
 	net.commit()
 
 

@@ -143,6 +143,20 @@ func _cases() -> void:
 	check(other.load_json(JSON.stringify(broken)) == "segment", "reject dangling reference")
 	check(other.to_json() == text, "failed load keeps network")
 
+	# 形态覆盖与节点覆盖项的存档往返
+	net.begin("modes_and_overrides")
+	net.set_mode(any_seg, &"bridge")
+	var any_node: int = net.nodes.keys()[0]
+	net.set_node_override(any_node, "align", "left")
+	net.commit()
+	var mode_text := net.to_json()
+	var mode_net := Network.new()
+	check(mode_net.load_json(mode_text) == "", "load mode + override json")
+	check(mode_net.segments[any_seg].mode == &"bridge", "segment mode preserved")
+	check(mode_net.nodes[any_node].overrides.get("align") == "left", "node override preserved")
+	check(mode_net.to_json() == mode_text, "mode + override roundtrip identical")
+	check(mode_net.load_json(mode_text.replace("bridge", "no_such_mode")) == "mode", "reject unknown mode")
+
 	# 历史上限与清空重做
 	net.undo()
 	check(net.can_redo(), "redo available")

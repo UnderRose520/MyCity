@@ -14,9 +14,6 @@ func scr(p: Vector3) -> Vector2:
 
 func click(p: Vector3) -> void:
 	app.click_at(scr(p))
-	var plan = app.tools.road.plan
-	if app.current_name == "road" and plan != null and not plan.ok:
-		print("  click ", p, " plan errors ", plan.errors, " start ", plan.start.kind, " ", plan.start.pos, " end ", plan.end.kind, " ", plan.end.pos)
 
 
 func _cases() -> void:
@@ -96,17 +93,21 @@ func _cases() -> void:
 	app.secondary_at(Vector2.ZERO)
 	app.set_mode(0)
 
-	# CS-030 标高
+	# CS-030/031 标高与步进选项
 	var before_elev: float = app.tools.road.elevation
+	app.tools.road.step = 6.0
 	app._key(_key_event(KEY_PAGEUP))
-	check(is_equal_approx(app.tools.road.elevation, before_elev + 12.0), "PageUp raises elevation by 12 m")
+	check(is_equal_approx(app.tools.road.elevation, before_elev + 6.0), "CS-031 step 6m raises by 6 m")
+	app._key(_key_event(KEY_PAGEUP))
+	check(is_equal_approx(app.tools.road.elevation, before_elev + 12.0), "two 6m steps reach 12 m")
+	app.tools.road.step = 12.0
 	click(Vector3(0, 12, 200))
 	click(Vector3(90, 12, 200))
 	check(not net.nodes_near(Vector3(90, 12, 200), 0.5).is_empty() and absf(net.nodes[net.nodes_near(Vector3(90, 12, 200), 0.5)[0]].pos.y - 12.0) < 0.01, "elevated endpoints at 12 m")
 	app.secondary_at(Vector2.ZERO)
 	app._key(_key_event(KEY_PAGEDOWN))
 
-	# CS-070 升级、CS-072 反向
+	# CS-070/071/072/074 升级、拖动升级合并一步撤销、反向、加宽碰撞校验
 	var count_before: int = net.segments.size()
 	app.set_profile(&"oneway_small")
 	app.set_tool("upgrade")
@@ -115,12 +116,39 @@ func _cases() -> void:
 	var mid: Vector3 = net.lut(target_seg).at_t(0.5)
 	app.pointer_at(scr(mid))
 	app.press_at(scr(mid))
-	app.release_at(scr(mid))
-	check(net.segments[target_seg].profile == &"oneway_small", "upgrade changes profile")
+	var seg_east: int = net.nodes[t_nodes[0]].segments[0]
+	var mid_east: Vector3 = net.lut(seg_east).at_t(0.5)
+	app.pointer_at(scr(mid_east), true)
+	app.release_at(scr(mid_east))
+	check(net.segments[target_seg].profile == &"oneway_small", "upgrade changes first segment")
+	check(net.segments[seg_east].profile == &"oneway_small", "CS-071 drag upgrade changes second segment")
+	check(net.undo(), "CS-071 undo drag upgrade")
+	check(net.segments[target_seg].profile == &"road_small" and net.segments[seg_east].profile == &"road_small", "CS-071 drag upgrade undone in one step")
+	check(net.redo(), "redo drag upgrade")
 	var a_before: int = net.segments[target_seg].a
 	app.secondary_at(scr(mid))
 	check(net.segments[target_seg].a != a_before, "right-click reverses one-way")
 	check(net.segments.size() == count_before, "upgrade keeps segment count")
+	# CS-074 加宽碰撞：紧邻 20 m 的另一条双车道，不能升级成 40 m 宽的六车道大道（无政府关闭时）
+	app.set_tool("road")
+	app.set_profile(&"road_small")
+	click(Vector3(-60, 0, 22))
+	click(Vector3(-10, 0, 22))
+	app.secondary_at(Vector2.ZERO)
+	app.set_tool("upgrade")
+	app.set_profile(&"road_large")
+	app.pointer_at(scr(mid))
+	app.press_at(scr(mid))
+	app.release_at(scr(mid))
+	check(net.segments[target_seg].profile == &"oneway_small", "CS-074 widen collision blocked")
+	app.tools.upgrade.anarchy = true
+	app.pointer_at(scr(mid))
+	app.press_at(scr(mid))
+	app.release_at(scr(mid))
+	check(net.segments[target_seg].profile == &"road_large", "CS-074 anarchy allows widen")
+	app.tools.upgrade.anarchy = false
+	net.undo()
+	net.undo()
 
 	# CS-080/081/082 拆除，拖动合并为一步
 	app.set_tool("bulldoze")
@@ -162,6 +190,64 @@ func _cases() -> void:
 	check(app.toolbar.buttons.has("tool_road"), "toolbar rebuilt after language switch")
 	app.do_action("lang")
 	await process_frame
+
+	# CS-001–006 镜头操作与双指触控
+	var f0: Vector3 = app.rig.focus
+	var d0: float = app.rig.distance
+	var y0: float = app.rig.yaw
+	var p0: float = app.rig.pitch
+	app.rig.pan_pixels(Vector2(60, 0))
+	check(app.rig.focus.distance_to(f0) > 1.0, "CS-005 pan moves focus")
+	app.rig.zoom_at(Vector2(720, 450), 0.8)
+	check(app.rig.distance < d0, "CS-004 zoom decreases distance")
+	app.rig.rotate_by(0.25)
+	check(absf(app.rig.yaw - (y0 + 0.25)) < 1e-4, "CS-002 rotate changes yaw")
+	app.rig.tilt_by(-0.1)
+	check(absf(app.rig.pitch - (p0 - 0.1)) < 1e-4, "CS-003 tilt changes pitch")
+	var d_before_pinch: float = app.rig.distance
+	var t0 := InputEventScreenTouch.new()
+	t0.index = 0
+	t0.pressed = true
+	t0.position = Vector2(300, 300)
+	app._unhandled_input(t0)
+	var t1 := InputEventScreenTouch.new()
+	t1.index = 1
+	t1.pressed = true
+	t1.position = Vector2(400, 300)
+	app._unhandled_input(t1)
+	var dr := InputEventScreenDrag.new()
+	dr.index = 1
+	dr.position = Vector2(500, 300)
+	app._unhandled_input(dr)
+	check(app.rig.distance < d_before_pinch, "CS-006 two-finger pinch zooms")
+	t0.pressed = false
+	t1.pressed = false
+	app._unhandled_input(t0)
+	app._unhandled_input(t1)
+
+	# E-05 / E-06 场景工具接入：平行路切换、环岛工具与半径键、形态切换与地下视图
+	app.set_profile(&"highway")
+	app.set_tool("road")
+	app._on_option("parallel", true)
+	var before_par: int = net.segments.size()
+	click(Vector3(-240, 0, -240))
+	click(Vector3(-160, 0, -240))
+	check(net.segments.size() == before_par + 2, "E-05 studio parallel builds 2 segments")
+	app.secondary_at(Vector2.ZERO)
+	app._on_option("parallel", false)
+	app.set_tool("roundabout")
+	var r0: float = app.tools.roundabout.radius
+	app._key(_key_event(KEY_BRACKETRIGHT))
+	check(app.tools.roundabout.radius > r0, "E-06 ] increases roundabout radius")
+	app.set_profile(&"oneway_small")
+	var before_rb: int = net.segments.size()
+	app.click_at(scr(Vector3(-220, 0, -100)))
+	check(net.segments.size() >= before_rb + 4, "E-06 studio roundabout tool places ring")
+	app.set_elev_mode(&"tunnel")
+	check(app._ground.material_override == app._mat_ground_under, "E-02 tunnel mode switches to underground view")
+	app.set_elev_mode(&"auto")
+	check(app._ground.material_override == app._mat_ground, "E-02 auto surface restores normal ground")
+
 	check(net.check().is_empty(), "final invariants")
 	check(app.view.entity_count() == net.nodes.size() + net.segments.size(), "view entities match network")
 

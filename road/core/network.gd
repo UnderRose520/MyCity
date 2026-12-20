@@ -317,10 +317,10 @@ func remove_node(id: int) -> void:
 
 
 ## 新建路段。参数非法返回 0。
-func add_segment(a: int, b: int, ha: Vector3, hb: Vector3, profile: StringName) -> int:
+func add_segment(a: int, b: int, ha: Vector3, hb: Vector3, profile: StringName, mode: StringName = &"auto") -> int:
 	if a == b or not nodes.has(a) or not nodes.has(b) or not Catalog.has(profile):
 		return 0
-	if not (ha.is_finite() and hb.is_finite()):
+	if not (ha.is_finite() and hb.is_finite()) or not NetSegment.MODES.has(mode):
 		return 0
 	var id := next_id
 	next_id += 1
@@ -334,6 +334,7 @@ func add_segment(a: int, b: int, ha: Vector3, hb: Vector3, profile: StringName) 
 	s.ha = ha
 	s.hb = hb
 	s.profile = profile
+	s.mode = mode
 	segments[id] = s
 	nodes[a].segments.append(id)
 	nodes[b].segments.append(id)
@@ -342,9 +343,9 @@ func add_segment(a: int, b: int, ha: Vector3, hb: Vector3, profile: StringName) 
 	return id
 
 
-func add_straight(a: int, b: int, profile: StringName) -> int:
+func add_straight(a: int, b: int, profile: StringName, mode: StringName = &"auto") -> int:
 	var span: Vector3 = nodes[b].pos - nodes[a].pos
-	return add_segment(a, b, span / 3.0, -span / 3.0, profile)
+	return add_segment(a, b, span / 3.0, -span / 3.0, profile, mode)
 
 
 func remove_segment(sid: int) -> void:
@@ -372,6 +373,33 @@ func set_profile(sid: int, profile: StringName) -> bool:
 	_invalidate_segment(sid)
 	segments[sid].profile = profile
 	_grid_dirty_s[sid] = true
+	return true
+
+
+func set_mode(sid: int, mode: StringName) -> bool:
+	if not segments.has(sid) or not NetSegment.MODES.has(mode) or segments[sid].mode == mode:
+		return false
+	_touch_s(sid)
+	_invalidate_segment(sid)
+	segments[sid].mode = mode
+	return true
+
+
+func set_node_override(nid: int, key: String, value: Variant) -> bool:
+	if not nodes.has(nid):
+		return false
+	var cur: Dictionary = nodes[nid].overrides
+	if value == null:
+		if not cur.has(key):
+			return false
+		_touch_n(nid)
+		nodes[nid].overrides.erase(key)
+	else:
+		if cur.has(key) and cur[key] == value:
+			return false
+		_touch_n(nid)
+		nodes[nid].overrides[key] = value
+	_invalidate_node(nid)
 	return true
 
 
@@ -413,10 +441,11 @@ func split_segment(sid: int, t: float) -> int:
 	var a := s.a
 	var b := s.b
 	var profile := s.profile
+	var mode := s.mode
 	remove_segment(sid)
 	var m := add_node(left[3])
-	add_segment(a, m, left[1] - left[0], left[2] - left[3], profile)
-	add_segment(m, b, right[1] - right[0], right[2] - right[3], profile)
+	add_segment(a, m, left[1] - left[0], left[2] - left[3], profile, mode)
+	add_segment(m, b, right[1] - right[0], right[2] - right[3], profile, mode)
 	return m
 
 
@@ -433,6 +462,7 @@ func merge_nodes(keep: int, drop: int) -> void:
 		var ha := s.ha
 		var hb := s.hb
 		var profile := s.profile
+		var mode := s.mode
 		remove_segment(sid)
 		if a != b:
 			# 端点平移时保持控制点的世界位置不变，曲线只在端点附近微调。
@@ -440,7 +470,7 @@ func merge_nodes(keep: int, drop: int) -> void:
 				ha += dp - kp
 			if s.b == drop:
 				hb += dp - kp
-			add_segment(a, b, ha, hb, profile)
+			add_segment(a, b, ha, hb, profile, mode)
 	if nodes.has(drop):
 		_touch_n(drop)
 		_shapes.erase(drop)
@@ -665,12 +695,15 @@ func load_json(text: String) -> String:
 		s.ha = _vec(d.get("ha"))
 		s.hb = _vec(d.get("hb"))
 		s.profile = StringName(str(d.get("profile", "")))
+		s.mode = StringName(str(d.get("mode", "auto")))
 		if s.id <= 0 or new_segments.has(s.id) or new_nodes.has(s.id) or s.a == s.b:
 			return "segment"
 		if not new_nodes.has(s.a) or not new_nodes.has(s.b) or not s.ha.is_finite() or not s.hb.is_finite():
 			return "segment"
 		if not Catalog.has(s.profile):
 			return "profile"
+		if not NetSegment.MODES.has(s.mode):
+			return "mode"
 		new_segments[s.id] = s
 		new_nodes[s.a].segments.append(s.id)
 		new_nodes[s.b].segments.append(s.id)

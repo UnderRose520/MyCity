@@ -9,8 +9,10 @@ const Lang = preload("res://core/i18n.gd")
 const NetView = preload("res://road/view/net_view.gd")
 const Snapper = preload("res://road/tools/snapper.gd")
 const RoadTool = preload("res://road/tools/road_tool.gd")
+const RoundaboutTool = preload("res://road/tools/roundabout_tool.gd")
 const UpgradeTool = preload("res://road/tools/upgrade_tool.gd")
 const BulldozeTool = preload("res://road/tools/bulldoze_tool.gd")
+const NetSegment = preload("res://road/core/net_segment.gd")
 const CameraRig = preload("res://road/app/camera_rig.gd")
 const Toolbar = preload("res://road/app/toolbar.gd")
 const Overlay = preload("res://road/app/overlay.gd")
@@ -34,6 +36,10 @@ var _orbit := false
 var _pan := false
 var _touches: Dictionary = {}
 var _multi := false
+var _ground: MeshInstance3D
+var _mat_ground: ShaderMaterial
+var _mat_ground_under: ShaderMaterial
+var _underground_forced := false
 
 
 func _ready() -> void:
@@ -46,9 +52,10 @@ func _ready() -> void:
 	view.bind(net)
 	snapper = Snapper.new(net, rig.cam)
 	var road := RoadTool.new()
+	var roundabout := RoundaboutTool.new()
 	var upgrade := UpgradeTool.new()
 	var bulldoze := BulldozeTool.new()
-	for pair in [["road", road], ["upgrade", upgrade], ["bulldoze", bulldoze]]:
+	for pair in [["road", road], ["roundabout", roundabout], ["upgrade", upgrade], ["bulldoze", bulldoze]]:
 		pair[1].setup(net, view, snapper)
 		tools[pair[0]] = pair[1]
 	net.history_changed.connect(_on_history)
@@ -128,10 +135,33 @@ void fragment() {
 	ROUGHNESS = 1.0;
 }
 """
-	var mat := ShaderMaterial.new()
-	mat.shader = shader
-	ground.material_override = mat
+	_mat_ground = ShaderMaterial.new()
+	_mat_ground.shader = shader
+	var under_shader := Shader.new()
+	under_shader.code = """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_never;
+varying vec3 world;
+void vertex() { world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float grid(vec2 p, float cell, float width) {
+	vec2 g = abs(fract(p / cell - 0.5) - 0.5) * cell;
+	vec2 fw = fwidth(p) * width;
+	vec2 l = 1.0 - smoothstep(vec2(0.0), fw, g);
+	return max(l.x, l.y);
+}
+void fragment() {
+	float g8 = grid(world.xz, 8.0, 1.0) * 0.16;
+	float g64 = grid(world.xz, 64.0, 1.6) * 0.30;
+	ALBEDO = mix(vec3(0.14, 0.22, 0.28), vec3(0.45, 0.72, 0.85), max(g8, g64));
+	ALPHA = 0.28;
+	ROUGHNESS = 1.0;
+}
+"""
+	_mat_ground_under = ShaderMaterial.new()
+	_mat_ground_under.shader = under_shader
+	ground.material_override = _mat_ground
 	ground.position.y = -0.02
+	_ground = ground
 	add_child(ground)
 
 
@@ -148,9 +178,12 @@ func _build_ui() -> void:
 	toolbar.tool_selected.connect(set_tool)
 	toolbar.profile_selected.connect(set_profile)
 	toolbar.mode_selected.connect(set_mode)
+	toolbar.elev_mode_selected.connect(set_elev_mode)
 	toolbar.toggled_option.connect(_on_option)
+	toolbar.parallel_gap_selected.connect(_on_parallel_gap)
 	toolbar.elevation_step.connect(_on_elevation_step)
-	toolbar.step_selected.connect(func(s): tools.road.step = s)
+	toolbar.step_selected.connect(_on_step_selected)
+	toolbar.radius_step.connect(_on_radius_step)
 	toolbar.action.connect(do_action)
 	ui_layer.move_child(overlay, 0)
 	_sync_ui()
@@ -159,13 +192,28 @@ func _build_ui() -> void:
 func _sync_ui() -> void:
 	if toolbar == null:
 		return
+	toolbar.set_tool_context(current_name)
 	toolbar.select("tool_" + current_name)
 	toolbar.select("profile_" + String(tools.road.profile))
 	toolbar.select(["mode_straight", "mode_curve", "mode_free"][tools.road.mode])
-	toolbar.set_elevation(tools.road.elevation)
+	var active_elev: float = tools.roundabout.elevation if current_name == "roundabout" else tools.road.elevation
+	toolbar.set_elevation(active_elev)
+	toolbar.set_radius(tools.roundabout.radius)
 	toolbar.set_history(net.can_undo(), net.can_redo())
 	toolbar.buttons.opt_anarchy.set_pressed_no_signal(tools.road.anarchy)
 	toolbar.buttons.opt_snap.set_pressed_no_signal(snapper.snapping)
+	toolbar.buttons.opt_parallel.set_pressed_no_signal(tools.road.parallel)
+	var em_idx := NetSegment.MODES.find(tools.road.elev_mode)
+	if em_idx >= 0:
+		toolbar.buttons.elev_mode.select(em_idx)
+	_update_underground(active_elev)
+
+
+func _update_underground(elev: float) -> void:
+	if _ground == null:
+		return
+	var under: bool = _underground_forced or elev < -0.01 or tools.road.elev_mode == &"tunnel"
+	_ground.material_override = _mat_ground_under if under else _mat_ground
 
 
 # ---------------------------------------------------------------- 命令
@@ -184,11 +232,12 @@ func set_tool(name: String) -> void:
 
 func set_profile(id: StringName) -> void:
 	tools.road.profile = id
+	tools.roundabout.profile = id
 	tools.upgrade.profile = id
 	if current_name == "bulldoze" or current_name == "":
 		set_tool("road")
-	if current_name == "road":
-		tools.road.refresh()
+	elif current != null:
+		current.refresh()
 	_sync_ui()
 
 
@@ -201,9 +250,38 @@ func set_mode(mode: int) -> void:
 	_sync_ui()
 
 
-func _on_elevation_step(direction: int) -> void:
-	tools.road.change_elevation(direction)
+func set_elev_mode(mode: StringName) -> void:
+	tools.road.elev_mode = mode
+	tools.roundabout.elev_mode = mode
+	tools.upgrade.elev_mode = mode
+	if current != null:
+		current.refresh()
 	_sync_ui()
+
+
+func _on_elevation_step(direction: int) -> void:
+	if current_name == "roundabout":
+		tools.roundabout.change_elevation(direction)
+	else:
+		tools.road.change_elevation(direction)
+		tools.roundabout.elevation = tools.road.elevation
+	_sync_ui()
+
+
+func _on_step_selected(s: float) -> void:
+	tools.road.step = s
+	tools.roundabout.step = s
+
+
+func _on_radius_step(direction: int) -> void:
+	tools.roundabout.change_radius(direction)
+	_sync_ui()
+
+
+func _on_parallel_gap(gap: float) -> void:
+	tools.road.parallel_gap = gap
+	if current_name == "road":
+		tools.road.refresh()
 
 
 func _on_option(name: String, on: bool) -> void:
@@ -211,6 +289,11 @@ func _on_option(name: String, on: bool) -> void:
 		snapper.snapping = on
 	elif name == "anarchy":
 		tools.road.anarchy = on
+		tools.roundabout.anarchy = on
+		tools.upgrade.anarchy = on
+	elif name == "parallel":
+		tools.road.parallel = on
+		tools.road.companion_start = null
 	if current != null:
 		current.refresh()
 	_sync_ui()
@@ -416,11 +499,22 @@ func _key(event: InputEventKey) -> void:
 			else:
 				set_tool("")
 		KEY_PAGEUP:
-			tools.road.change_elevation(1)
-			_sync_ui()
+			_on_elevation_step(1)
 		KEY_PAGEDOWN:
-			tools.road.change_elevation(-1)
-			_sync_ui()
+			_on_elevation_step(-1)
+		KEY_BRACKETLEFT:
+			if current_name == "roundabout":
+				_on_radius_step(-1)
+		KEY_BRACKETRIGHT:
+			if current_name == "roundabout":
+				_on_radius_step(1)
+		KEY_P:
+			if not ctrl:
+				_on_option("parallel", not tools.road.parallel)
+		KEY_U:
+			if not ctrl:
+				_underground_forced = not _underground_forced
+				_sync_ui()
 		KEY_Z:
 			if ctrl:
 				do_action("redo" if event.shift_pressed else "undo")

@@ -47,14 +47,29 @@ func _chunk_of(p: Vector3) -> Vector2i:
 func _on_changed(dn: PackedInt32Array, ds: PackedInt32Array) -> void:
 	var t0 := Time.get_ticks_usec()
 	var dirty := {}
+	var extra_n := {}
+	var extra_s := {}
 	for nid in dn:
-		_update_entity(Vector2i(0, nid), dirty)
+		extra_n[nid] = true
+	var check_piers: bool = ds.size() < 64 and not net.segments.is_empty()
 	for sid in ds:
+		extra_s[sid] = true
+		if check_piers and net.segments.has(sid):
+			var box: Rect2 = net.lut(sid).aabb().grow(Tuning.PORTAL_MAX_HALF)
+			for on in net.nodes_in(box):
+				if Mesher.node_height(net, on) >= Tuning.PILLAR_MIN:
+					extra_n[on] = true
+			for os in net.segments_in(box):
+				if os != sid and Mesher.segment_elevated(net, os):
+					extra_s[os] = true
+	for nid in extra_n:
+		_update_entity(Vector2i(0, nid), dirty)
+	for sid in extra_s:
 		_update_entity(Vector2i(1, sid), dirty)
 	for chunk in dirty:
 		_rebuild_chunk(chunk)
 	stats.rebuilt_chunks = dirty.size()
-	stats.rebuilt_entities = dn.size() + ds.size()
+	stats.rebuilt_entities = extra_n.size() + extra_s.size()
 	stats.last_ms = (Time.get_ticks_usec() - t0) / 1000.0
 
 
