@@ -103,6 +103,36 @@ func can_undo() -> bool:
 	return not _past.is_empty() and not _open
 
 
+## 历史分组：拖动类操作（拖动拆除、拖动升级）逐步提交以便实时显示，
+## 结束时合并为一个撤销步骤。见 04 §4、§5。
+var _group_start := -1
+
+
+func begin_group() -> void:
+	_group_start = _past.size()
+
+
+func end_group(label: String) -> void:
+	if _group_start < 0:
+		return
+	var start := _group_start
+	_group_start = -1
+	if _past.size() - start < 2:
+		return
+	var merged := {"label": label, "n": {}, "s": {}, "next": [_past[start].next[0], _past[-1].next[1]]}
+	for i in range(start, _past.size()):
+		var c: Dictionary = _past[i]
+		for key in ["n", "s"]:
+			for id in c[key]:
+				if merged[key].has(id):
+					merged[key][id][1] = c[key][id][1]
+				else:
+					merged[key][id] = [c[key][id][0], c[key][id][1]]
+	_past.resize(start)
+	_past.push_back(merged)
+	history_changed.emit()
+
+
 func can_redo() -> bool:
 	return not _future.is_empty() and not _open
 
@@ -519,6 +549,11 @@ func segments_near(p: Vector3, radius: float) -> PackedInt32Array:
 func segments_in(box: Rect2) -> PackedInt32Array:
 	_flush_grid()
 	return _seg_grid.query(box)
+
+
+func nodes_in(box: Rect2) -> PackedInt32Array:
+	_flush_grid()
+	return _node_grid.query(box)
 
 
 # ---------------------------------------------------------------- 校验

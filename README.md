@@ -32,6 +32,13 @@
 
 桌面保留鼠标与键盘输入。按 F8 可切换手机界面预览。中英文可即时切换，蓝图仍由稳定道路 ID 和格式版本保存。请先另存蓝图再做较大修改。
 
+## 新道路引擎（开发中）
+
+对标《城市：天际线》道路系统的重构版本，与本编辑器并存。设计与规范见 [docs/road](docs/road/README.md)，进度见 [进度](docs/road/进度.md)。
+
+- 启动：`tools\run_road_studio.cmd`，或 `Godot --path . res://road/app/road_studio.tscn`
+- 回归：`python -X utf8 tools/test_road.py`
+
 ## 回归
 
 ~~~powershell

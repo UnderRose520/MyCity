@@ -46,7 +46,7 @@ static func effective_parts(prof, elevated: bool) -> Array:
 
 # ---------------------------------------------------------------- 路段
 
-static func build_segment(net, sid: int, lit: Batch, mark: Batch) -> void:
+static func build_segment(net, sid: int, lit: Batch, mark: Batch, with_marks := true) -> void:
 	var seg = net.segments[sid]
 	var prof = net.profile_of(sid)
 	var lut = net.lut(sid)
@@ -56,7 +56,7 @@ static func build_segment(net, sid: int, lit: Batch, mark: Batch) -> void:
 	if s1 - s0 > 0.05:
 		var highway: bool = prof.category == "highway"
 		var parts := effective_parts(prof, elevated)
-		var frames := _frames(lut, s0, s1)
+		var frames := _frames(net, sid, lut, s0, s1)
 		var cs: PackedVector3Array = frames[0]
 		var rs: PackedVector3Array = frames[1]
 		var n := cs.size()
@@ -64,10 +64,12 @@ static func build_segment(net, sid: int, lit: Batch, mark: Batch) -> void:
 		for pi in parts.size():
 			var part: Dictionary = parts[pi]
 			var color := Mat.part_color(part.kind, highway)
-			var lift := UP * part.h
+			var lift: Vector3 = UP * float(part.h)
+			var x0: float = part.x0
+			var x1: float = part.x1
 			for i in n - 1:
-				lit.quad(cs[i] + rs[i] * part.x0 + lift, cs[i + 1] + rs[i + 1] * part.x0 + lift,
-					cs[i + 1] + rs[i + 1] * part.x1 + lift, cs[i] + rs[i] * part.x1 + lift, color, UP)
+				lit.quad(cs[i] + rs[i] * x0 + lift, cs[i + 1] + rs[i + 1] * x0 + lift,
+					cs[i + 1] + rs[i + 1] * x1 + lift, cs[i] + rs[i] * x1 + lift, color, UP)
 			# 部件之间的立面
 			if pi > 0:
 				var prev: Dictionary = parts[pi - 1]
@@ -84,25 +86,46 @@ static func build_segment(net, sid: int, lit: Batch, mark: Batch) -> void:
 			for i in n - 1:
 				lit.quad(cs[i] + rs[i] * left.x0 + down, cs[i + 1] + rs[i + 1] * left.x0 + down,
 					cs[i + 1] + rs[i + 1] * right.x1 + down, cs[i] + rs[i] * right.x1 + down, Mat.CONCRETE, -UP)
-		_markings(mark, lut, s0, s1, prof)
+		if with_marks:
+			_markings(mark, frames, s0, s1, prof)
 	if elevated:
 		_segment_pillars(lit, net, sid)
 
 
-# 采样中线点与右向量。步长 2 m，弯道按转角加密。
-static func _frames(lut, s0: float, s1: float) -> Array:
+# 采样中线点、右向量与弧长。直线路段只需两端；弯道按转角每 3° 一段，
+# 竖向非线性时另按 4 m 加密。见 03 §3.1。
+static func _frames(net, sid: int, lut, s0: float, s1: float) -> Array:
 	var length := s1 - s0
-	var turn := absf(Bezier.signed_angle(lut.tangent(s0), lut.tangent(s1)))
-	var n := maxi(1, maxi(ceili(length / Tuning.SAMPLE_STEP), ceili(rad_to_deg(turn) / 3.0)))
+	var n := 1
+	if not net.is_straight(sid):
+		var turn := 0.0
+		var prev: Vector3 = lut.tangent(s0)
+		var probes := maxi(2, ceili(length / 8.0))
+		for k in range(1, probes + 1):
+			var d: Vector3 = lut.tangent(lerpf(s0, s1, float(k) / probes))
+			turn += absf(Bezier.signed_angle(prev, d))
+			prev = d
+		n = maxi(maxi(1, ceili(rad_to_deg(turn) / 3.0)), ceili(length / 4.0) if _vertical_curved(net, sid) else 1)
+		n = maxi(n, ceili(length / 24.0))
 	var cs := PackedVector3Array()
 	var rs := PackedVector3Array()
+	var ss := PackedFloat32Array()
 	cs.resize(n + 1)
 	rs.resize(n + 1)
+	ss.resize(n + 1)
 	for i in n + 1:
-		var t: float = lut.t_at(lerpf(s0, s1, float(i) / n))
+		var s := lerpf(s0, s1, float(i) / n)
+		var t: float = lut.t_at(s)
 		cs[i] = lut.at_t(t)
 		rs[i] = Bezier.right_of(lut.tangent_t(t))
-	return [cs, rs]
+		ss[i] = s
+	return [cs, rs, ss]
+
+
+static func _vertical_curved(net, sid: int) -> bool:
+	var s = net.segments[sid]
+	var dy: float = net.nodes[s.b].pos.y - net.nodes[s.a].pos.y
+	return absf(s.ha.y - dy / 3.0) > 0.01 or absf(s.hb.y + dy / 3.0) > 0.01
 
 
 static func _side(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Array, x: float, top: float, bottom: float, face: float, color: Color) -> void:
@@ -124,8 +147,8 @@ static func _outer_side(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Arr
 		lit.quad(a + UP * h, b + UP * h, b + UP * bb, a + UP * ba, color, rs[i] * face)
 
 
-# 标线：同向车道白虚线，对向双黄实线，外缘白实线。见 03 §3.1。
-static func _markings(mark: Batch, lut, s0: float, s1: float, prof) -> void:
+# 标线：同向车道白虚线，对向双黄实线，外缘白实线。复用路面采样帧。见 03 §3.1。
+static func _markings(mark: Batch, frames: Array, s0: float, s1: float, prof) -> void:
 	var lanes: Array = prof.lanes
 	if lanes.is_empty():
 		return
@@ -135,49 +158,101 @@ static func _markings(mark: Batch, lut, s0: float, s1: float, prof) -> void:
 		var lo: float = lane.x - lane.w * 0.5
 		var hi: float = lane.x + lane.w * 0.5
 		if i == 0:
-			_line(mark, lut, s0, s1, lo + w, w, Mat.WHITE, false)
+			_line(mark, frames, s0, s1, lo + w, w, Mat.WHITE, false)
 		else:
 			var prev: Dictionary = lanes[i - 1]
 			var prev_hi: float = prev.x + prev.w * 0.5
 			if lo - prev_hi > 0.5:
-				_line(mark, lut, s0, s1, prev_hi - w, w, Mat.WHITE, false)
-				_line(mark, lut, s0, s1, lo + w, w, Mat.WHITE, false)
+				_line(mark, frames, s0, s1, prev_hi - w, w, Mat.WHITE, false)
+				_line(mark, frames, s0, s1, lo + w, w, Mat.WHITE, false)
 			elif prev.dir != lane.dir:
-				_line(mark, lut, s0, s1, lo - 0.15, w, Mat.YELLOW, false)
-				_line(mark, lut, s0, s1, lo + 0.15, w, Mat.YELLOW, false)
+				_line(mark, frames, s0, s1, lo - 0.15, w, Mat.YELLOW, false)
+				_line(mark, frames, s0, s1, lo + 0.15, w, Mat.YELLOW, false)
 			else:
-				_line(mark, lut, s0, s1, lo, w, Mat.WHITE, true)
+				_line(mark, frames, s0, s1, lo, w, Mat.WHITE, true)
 		if i == lanes.size() - 1:
-			_line(mark, lut, s0, s1, hi - w, w, Mat.WHITE, false)
+			_line(mark, frames, s0, s1, hi - w, w, Mat.WHITE, false)
+	if prof.oneway:
+		_arrows(mark, frames, s0, s1, lanes)
 
 
-static func _line(mark: Batch, lut, s0: float, s1: float, x: float, w: float, color: Color, dashed: bool) -> void:
+static func _line(mark: Batch, frames: Array, s0: float, s1: float, x: float, w: float, color: Color, dashed: bool) -> void:
 	if not dashed:
-		_strip(mark, lut, s0, s1, x, w, color)
+		_strip(mark, frames, s0, s1, x, w, color)
 		return
 	var period := Tuning.DASH_ON + Tuning.DASH_OFF
 	var s := s0 + Tuning.DASH_OFF * 0.5
 	while s < s1:
-		_strip(mark, lut, s, minf(s + Tuning.DASH_ON, s1), x, w, color)
+		_strip(mark, frames, s, minf(s + Tuning.DASH_ON, s1), x, w, color)
 		s += period
 
 
-static func _strip(mark: Batch, lut, s0: float, s1: float, x: float, w: float, color: Color) -> void:
+# 在帧之间线性插值取点：返回 [中心, 右向量]。
+static func _frame_at(frames: Array, s: float) -> Array:
+	var ss: PackedFloat32Array = frames[2]
+	var cs: PackedVector3Array = frames[0]
+	var rs: PackedVector3Array = frames[1]
+	var n := ss.size()
+	if s <= ss[0]:
+		return [cs[0], rs[0]]
+	if s >= ss[n - 1]:
+		return [cs[n - 1], rs[n - 1]]
+	var lo := 0
+	var hi := n - 1
+	while hi - lo > 1:
+		var mid := (lo + hi) >> 1
+		if ss[mid] <= s:
+			lo = mid
+		else:
+			hi = mid
+	var w := (s - ss[lo]) / (ss[hi] - ss[lo])
+	return [cs[lo].lerp(cs[hi], w), rs[lo].lerp(rs[hi], w).normalized()]
+
+
+static func _strip(mark: Batch, frames: Array, s0: float, s1: float, x: float, w: float, color: Color) -> void:
 	if s1 - s0 < 0.05:
 		return
-	var n := maxi(1, ceili((s1 - s0) / Tuning.SAMPLE_STEP))
+	var ss: PackedFloat32Array = frames[2]
+	var cs: PackedVector3Array = frames[0]
+	var rs: PackedVector3Array = frames[1]
+	var stations := PackedFloat32Array([s0])
+	for k in ss.size():
+		if ss[k] > s0 + 0.01 and ss[k] < s1 - 0.01:
+			stations.append(ss[k])
+	stations.append(s1)
+	var lift := UP * MARK_LIFT
 	var prev_l := Vector3.ZERO
 	var prev_r := Vector3.ZERO
-	for i in n + 1:
-		var t: float = lut.t_at(lerpf(s0, s1, float(i) / n))
-		var c: Vector3 = lut.at_t(t) + UP * MARK_LIFT
-		var r := Bezier.right_of(lut.tangent_t(t))
+	for i in stations.size():
+		var f := _frame_at(frames, stations[i])
+		var c: Vector3 = f[0] + lift
+		var r: Vector3 = f[1]
 		var l := c + r * (x - w * 0.5)
 		var rr := c + r * (x + w * 0.5)
 		if i > 0:
 			mark.quad(prev_l, l, rr, prev_r, color, UP)
 		prev_l = l
 		prev_r = rr
+
+
+# 单行路车道箭头：每 40 m 一组。
+static func _arrows(mark: Batch, frames: Array, s0: float, s1: float, lanes: Array) -> void:
+	var length := s1 - s0
+	if length < 20.0:
+		return
+	var count := maxi(1, floori(length / 40.0))
+	for k in count:
+		var s := s0 + length * (k + 0.5) / count
+		var f := _frame_at(frames, s)
+		var c: Vector3 = f[0] + UP * MARK_LIFT
+		var r: Vector3 = f[1]
+		var fwd := r.cross(UP).normalized() * -1.0
+		for lane in lanes:
+			var o: Vector3 = c + r * float(lane.x)
+			var tail := o - fwd * 2.5
+			var head := o + fwd * 2.5
+			mark.quad(tail - r * 0.12, head - r * 0.12, head + r * 0.12, tail + r * 0.12, Mat.WHITE, UP)
+			mark.tri(head + fwd * 1.6, head - r * 0.7, head + r * 0.7, Mat.WHITE, UP)
 
 
 # ---------------------------------------------------------------- 节点

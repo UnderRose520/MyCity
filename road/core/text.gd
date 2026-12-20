@@ -1,0 +1,67 @@
+extends RefCounted
+## 新道路引擎的界面文字。中文为源文本；英文先查旧引擎共享语言包，再查本文件。
+## 见 docs/road/06 §7。
+
+const Lang = preload("res://core/i18n.gd")
+
+const EN := {
+	"画路": "Road",
+	"升级": "Upgrade",
+	"拆除": "Bulldoze",
+	"反向": "Reverse",
+	"直线": "Straight",
+	"曲线": "Curved",
+	"自由": "Freeform",
+	"吸附": "Snapping",
+	"无政府": "Anarchy",
+	"标高": "Elevation",
+	"步进": "Step",
+	"坡度": "Slope",
+	"角度": "Angle",
+	"撤销": "Undo",
+	"重做": "Redo",
+	"保存": "Save",
+	"读取": "Load",
+	"新建": "New",
+	"完成": "Done",
+	"撤点": "Step back",
+	"道路": "Roads",
+	"高速": "Highways",
+	"双车道道路": "Two-Lane Road",
+	"四车道道路": "Four-Lane Road",
+	"六车道大道": "Six-Lane Avenue",
+	"双车道单行道": "Two-Lane One-Way",
+	"三车道高速": "Three-Lane Highway",
+	"两车道高速": "Two-Lane Highway",
+	"单车道匝道": "Highway Ramp",
+	"太短": "Too short",
+	"坡度过大": "Slope too steep",
+	"角度过小": "Angle too sharp",
+	"与其他道路重叠": "Overlaps another road",
+	"净空不足": "Not enough clearance",
+	"起终点重合": "Start and end overlap",
+	"不能低于地面": "Cannot go below ground",
+	"目标已不存在": "Target no longer exists",
+	"吸附节点": "Snapped to node",
+	"吸附道路": "Snapped to road",
+	"角度吸附": "Angle snap",
+	"长度吸附": "Length snap",
+	"导向线": "Guide line",
+	"导向线交点": "Guide intersection",
+	"已是": "Already",
+	"升级为": "Upgrade to",
+	"右键反向": "Right-click to reverse",
+	"已保存": "Saved",
+	"已读取": "Loaded",
+	"读取失败": "Load failed",
+	"没有存档": "No saved plan",
+	"已撤销": "Undone",
+	"已重做": "Redone",
+	"道路工坊（新引擎）": "Road Studio (new engine)",
+	"左键放点 · 右键撤点 · PgUp/PgDn 标高 · WASD/QE/RF 镜头 · 滚轮缩放": "Click to place · Right-click to step back · PgUp/PgDn elevation · WASD/QE/RF camera · Wheel zoom",
+	"中文": "中文",
+}
+
+
+static func t(s: String) -> String:
+	return Lang.tr_text(s, EN.get(s, s))

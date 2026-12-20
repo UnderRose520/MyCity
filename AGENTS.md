@@ -15,3 +15,5 @@ python -X utf8 $qa --godot $godot --project . --script tests/layout_test.gd
 - 几何检查用 `tests/inspect_test.gd -- --sweep`，节点或车道改动对应 `nodes_test.gd`、`lanes_test.gd` 或 `road_section_test.gd`，编辑流程用 `studio_test.gd`。脚本均位于 `tests/`。
 - 每次新增功能都要复查手机 UI/UX。对新状态补充 `tests/mobile_test.gd` 的按键路径及截图，再用 `python -X utf8 tools/test_mobile_ui.py` 做隔离回归。对照窄屏双语截图检查地图遮挡、操作步数、热区、双指导航、键盘和草稿保留，区分模拟与真机证据。
 - 视觉或交互变更另做带渲染的对应验证，参考 `README.md` 和 `tests/edit_test.gd`、`tests/mobile_test.gd`、`tests/i18n_test.gd` 的参数。报告分辨率和实际观察。桌面窄屏回放只证明模拟场景。道路采样用于创作预览，不能证明全组合净空、真实交通容量或工程安全。
+- 新道路引擎位于 `road/`，入口 `road/app/road_studio.tscn`，以 `docs/road/` 为设计依据，先改文档再改代码。回归用 `python -X utf8 tools/test_road.py`（无头 + 带渲染截图，隔离 APPDATA），并更新 `docs/road/07-测试验收与路线图.md` 的对标状态和 `docs/road/进度.md`。旧引擎（`core/`、`view/`、`ui/`）冻结为经典模式，只修缺陷。
+- PowerShell 5.1 读写中文文件会乱码：读取用 `Get-Content -Encoding UTF8`，写入不用 `Set-Content`/`Out-File`，Python 一律加 `-X utf8`。

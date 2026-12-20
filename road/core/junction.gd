@@ -122,7 +122,7 @@ static func compute(net, nid: int) -> Shape:
 			e.left_h = last.h
 			e.right_kind = first.kind
 			e.right_h = first.h
-		e.max_trim = maxf(0.0, lut.length * 0.5 - 0.5)
+		e.max_trim = _max_trim(net, seg, nid, lut.length)
 		e.corner = prof.corner_radius
 		shape.ends.append(e)
 	shape.ends.sort_custom(func(x, y): return x.angle < y.angle)
@@ -177,6 +177,34 @@ static func compute(net, nid: int) -> Shape:
 	return shape
 
 
+## 裁切上限：另一端不需要裁切（端头或中间节点）时可用几乎整段，
+## 否则两端各占一半。见 03 §2。
+static func _max_trim(net, seg, nid: int, length: float) -> float:
+	var other: int = seg.b if seg.a == nid else seg.a
+	if _needs_no_trim(net, other):
+		return maxf(0.0, length - 1.0)
+	return maxf(0.0, length * 0.5 - 0.5)
+
+
+## 节点是否为端头或中间节点（不裁切）。与 compute() 的分类一致，但不递归。
+static func _needs_no_trim(net, nid: int) -> bool:
+	var segs: PackedInt32Array = net.nodes[nid].segments
+	if segs.size() == 1:
+		return true
+	if segs.size() != 2:
+		return false
+	var s0 = net.segments[segs[0]]
+	var s1 = net.segments[segs[1]]
+	if s0.profile != s1.profile:
+		return false
+	var d0: Vector3 = net.end_dir(segs[0], nid)
+	var d1: Vector3 = net.end_dir(segs[1], nid)
+	if d0.dot(d1) > cos(deg_to_rad(Tuning.MIDDLE_ANGLE_DEG)):
+		return false
+	# 单行资源不对称时，两段方向须一致（一进一出）
+	return (s0.a == nid) != (s1.a == nid) or absf(Catalog.get_profile(s0.profile).left_edge + Catalog.get_profile(s0.profile).right_edge) < 0.01
+
+
 static func _solve_trims(net, shape: Shape) -> void:
 	var n := shape.ends.size()
 	match shape.kind:
@@ -193,7 +221,8 @@ static func _solve_trims(net, shape: Shape) -> void:
 	var lines_r := []
 	var lines_l := []
 	for e in shape.ends:
-		var steps := clampi(ceili(e.max_trim / 1.0), 2, 64)
+		# 直线路段的边缘就是直线，两点足够；弯道每 4 m 一点（弦高误差远小于 0.1 m）。
+		var steps := 1 if net.is_straight(e.seg) else clampi(ceili(e.max_trim / 4.0), 2, 24)
 		lines_r.append(_edge_line(net, e, e.right, steps))
 		lines_l.append(_edge_line(net, e, -e.left, steps))
 	for i in n:

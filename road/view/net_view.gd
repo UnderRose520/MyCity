@@ -115,17 +115,16 @@ static func _to_mesh(lit: Batch, mark: Batch, override_mat: Material) -> ArrayMe
 	return mesh
 
 
-## 为当前（通常是试算中的）路网状态中的实体生成覆盖网格。
+## 为当前（通常是试算中的）路网状态中的实体生成覆盖网格。不含标线，单色半透明。
 func _overlay(target: MeshInstance3D, nodes_ids: PackedInt32Array, seg_ids: PackedInt32Array, tint: Color, lift: float) -> void:
 	var lit := Batch.new()
-	var mark := Batch.new()
+	var scratch := Batch.new()
 	for nid in nodes_ids:
 		if net.nodes.has(nid):
-			Mesher.build_node(net, nid, lit, mark)
+			Mesher.build_node(net, nid, lit, scratch)
 	for sid in seg_ids:
 		if net.segments.has(sid):
-			Mesher.build_segment(net, sid, lit, mark)
-	lit.append(mark)
+			Mesher.build_segment(net, sid, lit, scratch, false)
 	if lit.is_empty():
 		target.mesh = null
 		return

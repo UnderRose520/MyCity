@@ -1,5 +1,6 @@
 extends RefCounted
 ## 网格顶点缓冲：顶点、法向、颜色。三角形按 Godot 约定（正面顺时针）写入。
+## 颜色以 sRGB 传入，写入时转为线性（gl_compatibility 下材质的 vertex_color_is_srgb 不可靠）。
 ## 见 docs/road/03 §3。
 
 var verts := PackedVector3Array()
@@ -34,6 +35,7 @@ func tri(a: Vector3, b: Vector3, c: Vector3, color: Color, facing := Vector3.UP)
 		c = t
 		n = -n
 	n = n.normalized()
+	color = color.srgb_to_linear()
 	verts.append(a)
 	verts.append(b)
 	verts.append(c)
@@ -45,10 +47,29 @@ func tri(a: Vector3, b: Vector3, c: Vector3, color: Color, facing := Vector3.UP)
 	colors.append(color)
 
 
-## 四边形 p0-p1-p2-p3（按周边顺序给出即可）。
+## 四边形 p0-p1-p2-p3（按周边顺序给出即可）。法向按整面计算一次。
 func quad(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, color: Color, facing := Vector3.UP) -> void:
-	tri(p0, p1, p2, color, facing)
-	tri(p0, p2, p3, color, facing)
+	var n := (p2 - p0).cross(p1 - p3)
+	if n.length_squared() < 1e-14:
+		tri(p0, p1, p2, color, facing)
+		tri(p0, p2, p3, color, facing)
+		return
+	if n.dot(facing) < 0.0:
+		var t := p1
+		p1 = p3
+		p3 = t
+		n = -n
+	n = n.normalized()
+	color = color.srgb_to_linear()
+	verts.append(p0)
+	verts.append(p1)
+	verts.append(p2)
+	verts.append(p0)
+	verts.append(p2)
+	verts.append(p3)
+	for i in 6:
+		normals.append(n)
+		colors.append(color)
 
 
 ## 竖直墙面：沿折线 top 从 top.y 向下到 bottom（逐点高度），面朝 outward 一侧。
