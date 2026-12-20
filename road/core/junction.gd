@@ -94,6 +94,9 @@ static func compute(net, nid: int) -> Shape:
 	var node = net.nodes.get(nid)
 	if node == null or node.segments.is_empty():
 		return shape
+	var ov: Dictionary = node.overrides
+	var corner_ov: float = float(ov.get("corner", -1.0))
+	var type_ov: String = str(ov.get("type", "auto"))
 	shape.pos = node.pos
 	for sid in node.segments:
 		var seg = net.segments[sid]
@@ -125,7 +128,7 @@ static func compute(net, nid: int) -> Shape:
 			e.right_kind = first.kind
 			e.right_h = first.h
 		e.max_trim = _max_trim(net, seg, nid, lut.length)
-		e.corner = prof.corner_radius
+		e.corner = corner_ov if corner_ov >= 0.0 else prof.corner_radius
 		shape.ends.append(e)
 	shape.ends.sort_custom(func(x, y): return x.angle < y.angle)
 	var n := shape.ends.size()
@@ -137,13 +140,19 @@ static func compute(net, nid: int) -> Shape:
 		var straight := e0.dir.dot(e1.dir) <= cos(deg_to_rad(Tuning.MIDDLE_ANGLE_DEG))
 		var same: bool = net.segments[e0.seg].profile == net.segments[e1.seg].profile
 		var aligned := absf(e0.left - e1.right) < 0.01 and absf(e0.right - e1.left) < 0.01
-		if straight and same and aligned:
+		if type_ov == "junction":
+			shape.kind = Kind.JUNCTION
+		elif type_ov == "bend":
+			shape.kind = Kind.BEND
+		elif type_ov == "middle" and same and aligned:
+			shape.kind = Kind.MIDDLE
+		elif straight and same and aligned:
 			shape.kind = Kind.MIDDLE
 		elif straight:
 			shape.kind = Kind.TRANSITION
 		else:
 			shape.kind = Kind.BEND
-	elif n == 3 and _classify_fork_merge(net, shape):
+	elif n == 3 and type_ov != "junction" and _classify_fork_merge(net, shape):
 		pass
 	else:
 		shape.kind = Kind.JUNCTION
@@ -233,7 +242,14 @@ static func _max_trim(net, seg, nid: int, length: float) -> float:
 
 ## 节点是否为端头或中间节点（不裁切）。与 compute() 的分类一致，但不递归。
 static func _needs_no_trim(net, nid: int) -> bool:
-	var segs: PackedInt32Array = net.nodes[nid].segments
+	var node = net.nodes[nid]
+	var ov: Dictionary = node.overrides
+	if float(ov.get("offset", 0.0)) > 0.01:
+		return false
+	var t_ov: String = str(ov.get("type", "auto"))
+	if t_ov == "junction" or t_ov == "bend":
+		return false
+	var segs: PackedInt32Array = node.segments
 	if segs.size() == 1:
 		return true
 	if segs.size() != 2:
@@ -242,6 +258,8 @@ static func _needs_no_trim(net, nid: int) -> bool:
 	var s1 = net.segments[segs[1]]
 	if s0.profile != s1.profile:
 		return false
+	if t_ov == "middle":
+		return (s0.a == nid) != (s1.a == nid) or absf(Catalog.get_profile(s0.profile).left_edge + Catalog.get_profile(s0.profile).right_edge) < 0.01
 	var d0: Vector3 = net.end_dir(segs[0], nid)
 	var d1: Vector3 = net.end_dir(segs[1], nid)
 	if d0.dot(d1) > cos(deg_to_rad(Tuning.MIDDLE_ANGLE_DEG)):
@@ -252,13 +270,14 @@ static func _needs_no_trim(net, nid: int) -> bool:
 
 static func _solve_trims(net, shape: Shape) -> void:
 	var n := shape.ends.size()
+	var offset_ov: float = clampf(float(net.nodes[shape.node].overrides.get("offset", 0.0)), 0.0, 24.0)
 	match shape.kind:
 		Kind.END, Kind.MIDDLE:
 			return
 		Kind.TRANSITION:
 			for e in shape.ends:
 				var prof = Catalog.get_profile(net.segments[e.seg].profile)
-				e.trim = minf(prof.transition_length * 0.5, e.max_trim)
+				e.trim = minf(prof.transition_length * 0.5 + offset_ov, e.max_trim)
 			return
 	var cand := []
 	cand.resize(n)
@@ -302,13 +321,16 @@ static func _solve_trims(net, shape: Shape) -> void:
 		var e: End = shape.ends[i]
 		if cand[i] > e.max_trim + 1e-4:
 			shape.cramped = true
-		e.trim = clampf(maxf(cand[i], floor_trim), 0.0, e.max_trim)
+		e.trim = clampf(maxf(cand[i], floor_trim) + offset_ov, 0.0, e.max_trim)
 
 
 static func _cut_points(net, shape: Shape) -> void:
+	var make_flat: bool = bool(net.nodes[shape.node].overrides.get("flat", false))
 	for e in shape.ends:
 		var f := _frame(net, e, e.trim)
 		var c: Vector3 = f[0]
+		if make_flat:
+			c.y = shape.pos.y
 		var rr := Bezier.right_of(f[1])
 		e.dir = f[1]
 		e.R = c + rr * e.right

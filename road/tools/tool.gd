@@ -6,9 +6,10 @@ var view
 var snapper
 ## 光标信息：每行 [文本, 颜色]
 var info: Array = []
-## 屏幕叠加标记（世界坐标）：吸附点、导向线等，由应用层绘制。
+## 屏幕叠加标记（世界坐标）：吸附点、导向线、框选矩形，由应用层绘制。
 var markers: Array = []
 var guides: Array = []
+var marquee := Rect2()
 
 
 func setup(network, net_view, snap) -> void:
@@ -28,6 +29,7 @@ func deactivate() -> void:
 	info = []
 	markers = []
 	guides = []
+	marquee = Rect2()
 
 
 ## 指针移动（含按住拖动）。

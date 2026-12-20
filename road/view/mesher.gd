@@ -16,6 +16,92 @@ const PARAPET_H := 1.0
 const PORTAL_DEPTH := -5.2   # 隧道顶板起始埋深 m
 
 
+## 收集所有下沉隧道引道（resolve_mode == &"slope" 且穿过地面至 PORTAL_DEPTH）的地表挖洞定向矩形。
+## 返回 [Array[Vector4] pos(cx,cz,dx,dz), Array[Vector4] size(half_len,half_w,0,0)]，最多 16 个。见 03 §2.8。
+static func collect_cutouts(net, max_count := 16) -> Array:
+	var pos_arr: Array[Vector4] = []
+	var size_arr: Array[Vector4] = []
+	for sid in net.segments:
+		if pos_arr.size() >= max_count:
+			break
+		if resolve_mode(net, sid) != &"slope":
+			continue
+		var seg = net.segments[sid]
+		var ha_end := node_height(net, seg.a)
+		var hb_end := node_height(net, seg.b)
+		if ha_end >= -0.05 and hb_end >= -0.05:
+			continue
+		var prof = net.profile_of(sid)
+		var lut = net.lut(sid)
+		var s0: float = net.trim(sid, seg.a)
+		var s1: float = lut.length - net.trim(sid, seg.b)
+		if s1 - s0 <= 0.1:
+			continue
+		var frames := _frames(net, sid, lut, s0, s1, &"slope")
+		var cs: PackedVector3Array = frames[0]
+		var hw: float = prof.half_width() + 0.15
+		# 收集该段上所有落入 [PORTAL_DEPTH, -0.02] 的连续区间
+		var span_a := Vector3.ZERO
+		var span_b := Vector3.ZERO
+		var span_dir := Vector2.ZERO
+		var has_span := false
+		for i in cs.size() - 1:
+			var a := cs[i]
+			var b := cs[i + 1]
+			var ha := a.y - Terrain.height_at(a)
+			var hb := b.y - Terrain.height_at(b)
+			if maxf(ha, hb) <= PORTAL_DEPTH or minf(ha, hb) >= -0.02:
+				if has_span:
+					_push_cutout(pos_arr, size_arr, span_a, span_b, hw, max_count)
+					has_span = false
+				continue
+			var t0 := 0.0
+			var t1 := 1.0
+			var dh := hb - ha
+			if absf(dh) > 1e-5:
+				var t_top := clampf((-0.02 - ha) / dh, 0.0, 1.0)
+				var t_bot := clampf((PORTAL_DEPTH - ha) / dh, 0.0, 1.0)
+				if dh < 0.0:
+					t0 = maxf(0.0, t_top)
+					t1 = minf(1.0, t_bot)
+				else:
+					t0 = maxf(0.0, t_bot)
+					t1 = minf(1.0, t_top)
+			if t1 - t0 < 1e-4:
+				continue
+			var pa := a.lerp(b, t0)
+			var pb := a.lerp(b, t1)
+			var seg_v := Vector2(pb.x - pa.x, pb.z - pa.z)
+			if seg_v.length() < 0.1:
+				continue
+			var d := seg_v.normalized()
+			if has_span and span_dir.dot(d) > 0.998 and Vector2(pa.x - span_b.x, pa.z - span_b.z).length() < 0.3:
+				span_b = pb
+			else:
+				if has_span:
+					_push_cutout(pos_arr, size_arr, span_a, span_b, hw, max_count)
+				span_a = pa
+				span_b = pb
+				span_dir = d
+				has_span = true
+		if has_span:
+			_push_cutout(pos_arr, size_arr, span_a, span_b, hw, max_count)
+	return [pos_arr, size_arr]
+
+
+static func _push_cutout(pos_arr: Array[Vector4], size_arr: Array[Vector4], pa: Vector3, pb: Vector3, hw: float, max_count: int) -> void:
+	if pos_arr.size() >= max_count:
+		return
+	var v := Vector2(pb.x - pa.x, pb.z - pa.z)
+	var length := v.length()
+	if length < 0.2:
+		return
+	var d := v / length
+	var mid := (pa + pb) * 0.5
+	pos_arr.append(Vector4(mid.x, mid.z, d.x, d.y))
+	size_arr.append(Vector4(length * 0.5 + 0.15, hw, 0.0, 0.0))
+
+
 static func node_height(net, nid: int) -> float:
 	var p: Vector3 = net.nodes[nid].pos
 	return p.y - Terrain.height_at(p)
@@ -153,16 +239,30 @@ static func _frames(net, sid: int, lut, s0: float, s1: float, rmode: StringName 
 		if _vertical_curved(net, sid):
 			n = maxi(n, ceili(length / 4.0))
 		n = maxi(n, ceili(length / 24.0))
+	var seg = net.segments[sid]
+	var flat_a: bool = bool(net.nodes[seg.a].overrides.get("flat", false)) and s0 > 0.01
+	var flat_b: bool = bool(net.nodes[seg.b].overrides.get("flat", false)) and (lut.length - s1) > 0.01
+	if flat_a or flat_b:
+		n = maxi(n, ceili(length / 8.0))
 	var cs := PackedVector3Array()
 	var rs := PackedVector3Array()
 	var ss := PackedFloat32Array()
 	cs.resize(n + 1)
 	rs.resize(n + 1)
 	ss.resize(n + 1)
+	var ya: float = net.nodes[seg.a].pos.y
+	var yb: float = net.nodes[seg.b].pos.y
 	for i in n + 1:
 		var s := lerpf(s0, s1, float(i) / n)
 		var t: float = lut.t_at(s)
-		cs[i] = lut.at_t(t)
+		var pt: Vector3 = lut.at_t(t)
+		if flat_a and s - s0 < 12.0:
+			var w := clampf((s - s0) / 12.0, 0.0, 1.0)
+			pt.y = lerpf(ya, pt.y, w * w * (3.0 - 2.0 * w))
+		if flat_b and s1 - s < 12.0:
+			var w := clampf((s1 - s) / 12.0, 0.0, 1.0)
+			pt.y = lerpf(yb, pt.y, w * w * (3.0 - 2.0 * w))
+		cs[i] = pt
 		rs[i] = Bezier.right_of(lut.tangent_t(t))
 		ss[i] = s
 	return [cs, rs, ss]

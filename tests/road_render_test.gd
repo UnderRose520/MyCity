@@ -268,5 +268,29 @@ func _cases() -> void:
 	app.tools.road.elevation = 0.0
 	app.set_mode(0)
 
+	# 8. Move It 选中路段显示弯曲中点手柄与上下文工具栏
+	app.set_tool("move")
+	cam(Vector3(80, 0, 140), 210, -25, 52)
+	app.click_at(cam3.unproject_position(Vector3(95, 0, 155)))
+	await shot(prefix + "_move_handles")
+
+	# 9. Node Controller 选中十字路口并推大偏移 (+6 m)
+	app.set_tool("node")
+	cam(Vector3(0, 0, 0), 155, -30, 48)
+	app.click_at(cam3.unproject_position(Vector3(0, 0, 0)))
+	app._on_node_action("off_up")
+	app._on_node_action("off_up")
+	app._on_node_action("off_up")
+	await shot(prefix + "_node_controller")
+	app._on_node_action("reset")
+
+	# 10. 立交模板工具：喇叭立交蓝色幽灵预览
+	app.set_tool("template")
+	app._on_template_selected("builtin_trumpet")
+	cam(Vector3(-750, 10, -150), 540, -30, 48)
+	app.pointer_at(cam3.unproject_position(Vector3(-750, 0, -150)))
+	await shot(prefix + "_template_preview")
+	app.set_tool("road")
+
 	print("render shots: ", shots)
 	print("view chunks ", app.view.chunk_count(), " entities ", app.view.entity_count(), " last rebuild ms ", app.view.stats.last_ms)

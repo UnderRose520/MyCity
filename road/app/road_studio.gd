@@ -10,8 +10,14 @@ const NetView = preload("res://road/view/net_view.gd")
 const Snapper = preload("res://road/tools/snapper.gd")
 const RoadTool = preload("res://road/tools/road_tool.gd")
 const RoundaboutTool = preload("res://road/tools/roundabout_tool.gd")
+const MoveTool = preload("res://road/tools/move_tool.gd")
+const NodeTool = preload("res://road/tools/node_tool.gd")
+const TemplateTool = preload("res://road/tools/template_tool.gd")
 const UpgradeTool = preload("res://road/tools/upgrade_tool.gd")
 const BulldozeTool = preload("res://road/tools/bulldoze_tool.gd")
+const Template = preload("res://road/build/template.gd")
+const MoveOps = preload("res://road/build/move_ops.gd")
+const Mesher = preload("res://road/view/mesher.gd")
 const NetSegment = preload("res://road/core/net_segment.gd")
 const CameraRig = preload("res://road/app/camera_rig.gd")
 const Toolbar = preload("res://road/app/toolbar.gd")
@@ -53,11 +59,25 @@ func _ready() -> void:
 	snapper = Snapper.new(net, rig.cam)
 	var road := RoadTool.new()
 	var roundabout := RoundaboutTool.new()
+	var move := MoveTool.new()
+	var node_ctrl := NodeTool.new()
+	var tpl := TemplateTool.new()
 	var upgrade := UpgradeTool.new()
 	var bulldoze := BulldozeTool.new()
-	for pair in [["road", road], ["roundabout", roundabout], ["upgrade", upgrade], ["bulldoze", bulldoze]]:
+	for pair in [
+		["road", road],
+		["roundabout", roundabout],
+		["move", move],
+		["node", node_ctrl],
+		["template", tpl],
+		["upgrade", upgrade],
+		["bulldoze", bulldoze],
+	]:
 		pair[1].setup(net, view, snapper)
 		tools[pair[0]] = pair[1]
+	move.status_changed.connect(_sync_ui)
+	node_ctrl.selection_changed.connect(_sync_ui)
+	net.changed.connect(_on_net_changed)
 	net.history_changed.connect(_on_history)
 	add_child(ui_layer)
 	_build_ui()
@@ -116,6 +136,9 @@ func _build_world() -> void:
 	shader.code = """
 shader_type spatial;
 render_mode cull_disabled;
+uniform int u_cut_count = 0;
+uniform vec4 u_cut_pos[16];
+uniform vec4 u_cut_size[16];
 varying vec3 world;
 void vertex() { world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 float grid(vec2 p, float cell, float width) {
@@ -125,6 +148,14 @@ float grid(vec2 p, float cell, float width) {
 	return max(l.x, l.y);
 }
 void fragment() {
+	for (int i = 0; i < u_cut_count; i++) {
+		vec2 rel = world.xz - u_cut_pos[i].xy;
+		vec2 fwd = u_cut_pos[i].zw;
+		vec2 right = vec2(-fwd.y, fwd.x);
+		if (abs(dot(rel, fwd)) <= u_cut_size[i].x && abs(dot(rel, right)) <= u_cut_size[i].y) {
+			discard;
+		}
+	}
 	vec3 grass = vec3(0.42, 0.52, 0.33);
 	float n = fract(sin(dot(floor(world.xz / 24.0), vec2(12.9898, 78.233))) * 43758.5453);
 	grass *= 0.94 + 0.08 * n;
@@ -184,9 +215,43 @@ func _build_ui() -> void:
 	toolbar.elevation_step.connect(_on_elevation_step)
 	toolbar.step_selected.connect(_on_step_selected)
 	toolbar.radius_step.connect(_on_radius_step)
+	toolbar.move_action.connect(_on_move_action)
+	toolbar.node_action.connect(_on_node_action)
+	toolbar.template_selected.connect(_on_template_selected)
+	toolbar.template_action.connect(_on_template_action)
 	toolbar.action.connect(do_action)
 	ui_layer.move_child(overlay, 0)
+	_refresh_templates()
 	_sync_ui()
+
+
+func _refresh_templates() -> void:
+	if toolbar == null:
+		return
+	toolbar.set_templates(Template.list_all(), tools.template.template_id)
+
+
+func _on_net_changed(_dn: PackedInt32Array, _ds: PackedInt32Array) -> void:
+	_update_cutouts()
+
+
+func _update_cutouts() -> void:
+	if _mat_ground == null:
+		return
+	var cuts := Mesher.collect_cutouts(net, 16)
+	var pos_arr: Array[Vector4] = cuts[0]
+	var size_arr: Array[Vector4] = cuts[1]
+	_mat_ground.set_shader_parameter("u_cut_count", pos_arr.size())
+	if not pos_arr.is_empty():
+		var p_pad := PackedVector4Array()
+		var s_pad := PackedVector4Array()
+		p_pad.resize(16)
+		s_pad.resize(16)
+		for i in pos_arr.size():
+			p_pad[i] = pos_arr[i]
+			s_pad[i] = size_arr[i]
+		_mat_ground.set_shader_parameter("u_cut_pos", p_pad)
+		_mat_ground.set_shader_parameter("u_cut_size", s_pad)
 
 
 func _sync_ui() -> void:
@@ -200,9 +265,12 @@ func _sync_ui() -> void:
 	var active_prof: StringName = tools.roundabout.profile if current_name == "roundabout" else tools.road.profile
 	toolbar.select("profile_" + String(active_prof))
 	toolbar.select(["mode_straight", "mode_curve", "mode_free"][tools.road.mode])
-	var active_elev: float = tools.roundabout.elevation if current_name == "roundabout" else tools.road.elevation
+	var active_elev: float = tools.roundabout.elevation if current_name == "roundabout" else (tools.template.elevation if current_name == "template" else (tools.move.paste_dy if current_name == "move" else tools.road.elevation))
 	toolbar.set_elevation(active_elev)
 	toolbar.set_radius(tools.roundabout.radius)
+	var nt = tools.node
+	var has_n: bool = nt.selected != 0 and net.nodes.has(nt.selected)
+	toolbar.set_node_status(has_n, nt.current_offset(), nt.current_corner(), nt.current_align(), nt.current_type(), nt.current_flat())
 	toolbar.set_history(net.can_undo(), net.can_redo())
 	toolbar.buttons.opt_anarchy.set_pressed_no_signal(tools.road.anarchy)
 	toolbar.buttons.opt_snap.set_pressed_no_signal(snapper.snapping)
@@ -248,7 +316,7 @@ func set_profile(id: StringName) -> void:
 	else:
 		tools.road.profile = id
 		tools.upgrade.profile = id
-	if current_name == "bulldoze" or current_name == "":
+	if current_name in ["bulldoze", "move", "node", "template", ""]:
 		set_tool("road")
 	elif current != null:
 		current.refresh()
@@ -276,20 +344,112 @@ func set_elev_mode(mode: StringName) -> void:
 func _on_elevation_step(direction: int) -> void:
 	if current_name == "roundabout":
 		tools.roundabout.change_elevation(direction)
+	elif current_name == "move":
+		tools.move.change_elevation(direction)
+	elif current_name == "template":
+		tools.template.change_elevation(direction)
 	else:
 		tools.road.change_elevation(direction)
 		tools.roundabout.elevation = tools.road.elevation
+		tools.template.elevation = tools.road.elevation
 	_sync_ui()
 
 
 func _on_step_selected(s: float) -> void:
 	tools.road.step = s
 	tools.roundabout.step = s
+	tools.move.step = s
+	tools.template.step = s
 
 
 func _on_radius_step(direction: int) -> void:
 	tools.roundabout.change_radius(direction)
 	_sync_ui()
+
+
+func _on_move_action(name: String) -> void:
+	var m = tools.move
+	match name:
+		"rot_l":
+			m.rotate_selection(-1)
+		"rot_r":
+			m.rotate_selection(1)
+		"align_height":
+			m.start_align_height()
+		"align_slope":
+			if not m.align_slope_selection():
+				overlay.show_toast(Text.t("无可顺坡链"))
+		"copy":
+			if m.copy_selection():
+				overlay.show_toast(Text.t("已复制"))
+		"paste":
+			m.start_paste()
+		"mirror":
+			m.toggle_mirror()
+		"save_tpl":
+			save_current_template()
+	_sync_ui()
+	overlay.queue_redraw()
+
+
+func _on_node_action(name: String) -> void:
+	var nt = tools.node
+	match name:
+		"off_down":
+			nt.step_offset(-1)
+		"off_up":
+			nt.step_offset(1)
+		"cor_down":
+			nt.step_corner(-1)
+		"cor_up":
+			nt.step_corner(1)
+		"align":
+			nt.cycle_align()
+		"type":
+			nt.cycle_type()
+		"flat":
+			nt.toggle_flat()
+		"reset":
+			nt.reset_node()
+	_sync_ui()
+	overlay.queue_redraw()
+
+
+func _on_template_selected(id: String) -> void:
+	tools.template.select_template(id)
+	_sync_ui()
+	overlay.queue_redraw()
+
+
+func _on_template_action(name: String) -> void:
+	var t = tools.template
+	match name:
+		"rot_l":
+			t.rotate_step(-1)
+		"rot_r":
+			t.rotate_step(1)
+		"mirror":
+			t.toggle_mirror()
+	_sync_ui()
+	overlay.queue_redraw()
+
+
+func save_current_template(custom_name := "") -> String:
+	var snip := {}
+	if current_name == "move" and tools.move.has_selection():
+		snip = MoveOps.extract_snippet(net, tools.move.sel_nodes, tools.move.sel_segs, custom_name if custom_name != "" else "custom")
+	elif not net.segments.is_empty():
+		snip = MoveOps.extract_snippet(net, PackedInt32Array(net.nodes.keys()), PackedInt32Array(net.segments.keys()), custom_name if custom_name != "" else "custom")
+	if snip.is_empty():
+		overlay.show_toast(Text.t("无可选内容"))
+		return ""
+	var label := custom_name if custom_name != "" else "IC_%d" % (Template.list_all().size() + 1)
+	var saved_id := Template.save_snippet(label, snip)
+	if saved_id != "":
+		tools.template.select_template(saved_id)
+		_refresh_templates()
+		overlay.show_toast(Text.t("已保存模板") + " " + label)
+	return saved_id
 
 
 func _on_parallel_gap(gap: float) -> void:
@@ -304,6 +464,8 @@ func _on_option(name: String, on: bool) -> void:
 	elif name == "anarchy":
 		tools.road.anarchy = on
 		tools.roundabout.anarchy = on
+		tools.move.anarchy = on
+		tools.template.anarchy = on
 		tools.upgrade.anarchy = on
 	elif name == "parallel":
 		tools.road.parallel = on
@@ -336,6 +498,8 @@ func do_action(name: String) -> void:
 		"lang":
 			Lang.set_language("en" if Lang.code == "zh" else "zh")
 			_build_ui()
+		"classic":
+			get_tree().change_scene_to_file("res://main.tscn")
 	overlay.queue_redraw()
 
 
@@ -546,9 +710,43 @@ func _key(event: InputEventKey) -> void:
 		KEY_BRACKETLEFT:
 			if current_name == "roundabout":
 				_on_radius_step(-1)
+			elif current_name == "move":
+				_on_move_action("rot_l")
+			elif current_name == "template":
+				_on_template_action("rot_l")
+			elif current_name == "node":
+				_on_node_action("off_down")
 		KEY_BRACKETRIGHT:
 			if current_name == "roundabout":
 				_on_radius_step(1)
+			elif current_name == "move":
+				_on_move_action("rot_r")
+			elif current_name == "template":
+				_on_template_action("rot_r")
+			elif current_name == "node":
+				_on_node_action("off_up")
+		KEY_M:
+			if not ctrl:
+				if current_name == "move":
+					_on_move_action("mirror")
+				elif current_name == "template":
+					_on_template_action("mirror")
+		KEY_C:
+			if ctrl and current_name == "move":
+				_on_move_action("copy")
+		KEY_V:
+			if ctrl and current_name == "move":
+				_on_move_action("paste")
+		KEY_DELETE, KEY_BACKSPACE:
+			if current_name == "move" and tools.move.has_selection():
+				net.begin(Text.t("拆除"))
+				for sid in tools.move.sel_segs.duplicate():
+					net.remove_segment(sid)
+				for nid in tools.move.sel_nodes.duplicate():
+					net.remove_node(nid)
+				net.commit()
+				tools.move.clear_selection()
+				_sync_ui()
 		KEY_P:
 			if not ctrl:
 				_on_option("parallel", not tools.road.parallel)

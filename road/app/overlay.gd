@@ -32,6 +32,9 @@ func _process(_delta: float) -> void:
 func _draw() -> void:
 	var font := get_theme_default_font()
 	if tool != null and cam != null:
+		if tool.marquee.has_area():
+			draw_rect(tool.marquee, Color(0.35, 0.78, 1.0, 0.16), true)
+			draw_rect(tool.marquee, Color(0.45, 0.85, 1.0, 0.9), false, 1.5)
 		for g in tool.guides:
 			var seg := _project_segment(g[0], g[1])
 			if seg.size() == 2:
@@ -55,6 +58,14 @@ func _draw() -> void:
 			if cam.is_position_behind(p):
 				continue
 			var s := cam.unproject_position(p)
+			if m[1] == "handle":
+				var r := 7.5
+				var pts := PackedVector2Array([
+					s + Vector2(0, -r), s + Vector2(r, 0), s + Vector2(0, r), s + Vector2(-r, 0), s + Vector2(0, -r),
+				])
+				draw_colored_polygon(pts.slice(0, 4), Color(1.0, 0.65, 0.2, 0.9))
+				draw_polyline(pts, Color(0.08, 0.1, 0.12, 0.95), 2.0)
+				continue
 			var color := Color("6fd3ff")
 			match m[1]:
 				"node":
