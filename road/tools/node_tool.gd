@@ -156,10 +156,14 @@ func step_corner(direction: int) -> bool:
 	if selected == 0:
 		return false
 	var cur := current_corner()
-	var base := 8.0 if cur < 0.0 else cur
-	var nxt := clampf(snappedf(base + direction * 2.0, 0.01), 0.0, 24.0)
+	var val: Variant
+	if cur >= 0.0 and cur + direction * 2.0 < -0.01:
+		val = null
+	else:
+		var base := 8.0 if cur < 0.0 else cur
+		val = clampf(snappedf(base + direction * 2.0, 0.01), 0.0, 24.0)
 	net.begin(Text.t("节点转角"))
-	var changed: bool = net.set_node_override(selected, "corner", nxt)
+	var changed: bool = net.set_node_override(selected, "corner", val)
 	if not changed:
 		net.rollback()
 		return false

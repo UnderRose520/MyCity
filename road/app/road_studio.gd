@@ -137,8 +137,8 @@ func _build_world() -> void:
 shader_type spatial;
 render_mode cull_disabled;
 uniform int u_cut_count = 0;
-uniform vec4 u_cut_pos[16];
-uniform vec4 u_cut_size[16];
+uniform vec4 u_cut_pos[32];
+uniform vec4 u_cut_size[32];
 varying vec3 world;
 void vertex() { world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 float grid(vec2 p, float cell, float width) {
@@ -232,21 +232,23 @@ func _refresh_templates() -> void:
 
 
 func _on_net_changed(_dn: PackedInt32Array, _ds: PackedInt32Array) -> void:
+	if tools.has("move") and tools.move._dragging_edit:
+		return
 	_update_cutouts()
 
 
 func _update_cutouts() -> void:
 	if _mat_ground == null:
 		return
-	var cuts := Mesher.collect_cutouts(net, 16)
+	var cuts := Mesher.collect_cutouts(net, 32)
 	var pos_arr: Array[Vector4] = cuts[0]
 	var size_arr: Array[Vector4] = cuts[1]
 	_mat_ground.set_shader_parameter("u_cut_count", pos_arr.size())
 	if not pos_arr.is_empty():
 		var p_pad := PackedVector4Array()
 		var s_pad := PackedVector4Array()
-		p_pad.resize(16)
-		s_pad.resize(16)
+		p_pad.resize(32)
+		s_pad.resize(32)
 		for i in pos_arr.size():
 			p_pad[i] = pos_arr[i]
 			s_pad[i] = size_arr[i]
@@ -265,7 +267,19 @@ func _sync_ui() -> void:
 	var active_prof: StringName = tools.roundabout.profile if current_name == "roundabout" else tools.road.profile
 	toolbar.select("profile_" + String(active_prof))
 	toolbar.select(["mode_straight", "mode_curve", "mode_free"][tools.road.mode])
-	var active_elev: float = tools.roundabout.elevation if current_name == "roundabout" else (tools.template.elevation if current_name == "template" else (tools.move.paste_dy if current_name == "move" else tools.road.elevation))
+	var active_elev: float = tools.road.elevation
+	if current_name == "roundabout":
+		active_elev = tools.roundabout.elevation
+	elif current_name == "template":
+		active_elev = tools.template.elevation
+	elif current_name == "move":
+		var mt = tools.move
+		if mt.state == mt.State.PASTE:
+			active_elev = mt.paste_dy
+		elif mt.has_selection():
+			active_elev = MoveOps.centroid(net, mt.selected_nodes_all()).y
+		else:
+			active_elev = 0.0
 	toolbar.set_elevation(active_elev)
 	toolbar.set_radius(tools.roundabout.radius)
 	var nt = tools.node
@@ -288,7 +302,8 @@ func _sync_ui() -> void:
 
 
 func _update_underground(elev: float) -> void:
-	var under: bool = _underground_forced or elev < -0.01 or tools.road.elev_mode == &"tunnel"
+	var tunnel_tool: bool = current_name in ["road", "roundabout", "upgrade", ""] and tools.road.elev_mode == &"tunnel"
+	var under: bool = _underground_forced or elev < -0.01 or tunnel_tool
 	if snapper != null:
 		snapper.underground = under
 	if _ground == null:
@@ -528,9 +543,10 @@ func load_quick() -> bool:
 
 func _on_history() -> void:
 	var road = tools.road
-	if road._building:
+	if road._building or tools.move._dragging_edit:
 		_sync_ui()
 		return
+	_update_cutouts()
 	for i in road.points.size():
 		var pt = road.points[i]
 		var stale: bool = (pt.kind == pt.Kind.NODE and not net.nodes.has(pt.node)) or (pt.kind == pt.Kind.SEGMENT and not net.segments.has(pt.seg))
@@ -701,6 +717,8 @@ func _key(event: InputEventKey) -> void:
 				tools.road.start_dir = Vector3.ZERO
 				tools.road.companion_start = null
 				tools.road.refresh()
+			elif current != null and current.secondary(Vector3.ZERO, Vector3.DOWN, Vector2(-9999, -9999)):
+				_sync_ui()
 			else:
 				set_tool("")
 		KEY_PAGEUP:
@@ -739,6 +757,7 @@ func _key(event: InputEventKey) -> void:
 				_on_move_action("paste")
 		KEY_DELETE, KEY_BACKSPACE:
 			if current_name == "move" and tools.move.has_selection():
+				tools.move.cancel_press()
 				net.begin(Text.t("拆除"))
 				for sid in tools.move.sel_segs.duplicate():
 					net.remove_segment(sid)

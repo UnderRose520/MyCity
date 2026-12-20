@@ -407,6 +407,15 @@ func set_mode(sid: int, mode: StringName) -> bool:
 	return true
 
 
+func set_node_flags(nid: int, flags: int) -> bool:
+	if not nodes.has(nid) or nodes[nid].flags == flags:
+		return false
+	_touch_n(nid)
+	nodes[nid].flags = flags
+	_invalidate_node(nid)
+	return true
+
+
 func set_node_override(nid: int, key: String, value: Variant) -> bool:
 	if not nodes.has(nid):
 		return false

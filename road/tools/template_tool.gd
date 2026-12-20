@@ -49,7 +49,7 @@ func select_template(id: String) -> bool:
 func _plane_hit(origin: Vector3, dir: Vector3) -> Variant:
 	if absf(dir.y) < 1e-6:
 		return null
-	var t := -origin.y / dir.y
+	var t := (elevation - origin.y) / dir.y
 	return origin + dir * t if t > 0.0 else null
 
 
@@ -66,7 +66,7 @@ func pointer(origin: Vector3, dir: Vector3, mouse: Vector2, _pressed: bool) -> v
 		info = []
 		return
 	var pos: Vector3 = h
-	markers.append([Vector3(pos.x, pos.y + elevation, pos.z), "placed"])
+	markers.append([Vector3(pos.x, elevation, pos.z), "placed"])
 	plan = MoveOps.preview_paste(net, snippet, pos, yaw, mirror, elevation, anarchy, _ghost)
 	_update_info()
 

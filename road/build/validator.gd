@@ -15,6 +15,7 @@ const MESSAGES := {
 	"clearance": "净空不足",
 	"same_point": "起终点重合",
 	"below_ground": "不能低于地面",
+	"out_of_bounds": "超出允许范围",
 	"missing": "目标已不存在",
 }
 
@@ -25,7 +26,6 @@ static func message(code: String) -> String:
 
 ## first_id：本次施工开始时的 next_id，id ≥ first_id 的路段都是本次新建（含拆分产物）。
 static func validate(net, plan, first_id: int) -> void:
-	var prof = Catalog.get_profile(plan.profile)
 	var touched := {}
 	for sid in range(first_id, net.next_id):
 		if not net.segments.has(sid):
@@ -38,9 +38,12 @@ static func validate(net, plan, first_id: int) -> void:
 		if lut.length < sp.min_length - 1e-3:
 			plan.add_error("too_short")
 	for sid in plan.new_segments:
+		if not net.segments.has(sid):
+			continue
 		var lut = net.lut(sid)
+		var sp = net.profile_of(sid)
 		plan.max_grade = maxf(plan.max_grade, lut.max_grade())
-		if lut.max_grade() > prof.max_slope + 1e-4:
+		if lut.max_grade() > sp.max_slope + 1e-4:
 			plan.add_error("slope")
 	for nid in touched:
 		if not net.nodes.has(nid):

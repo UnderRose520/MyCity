@@ -47,13 +47,22 @@ static func list_all() -> Array:
 	return out
 
 
+static func _safe_user_base(id: String) -> String:
+	if not id.begins_with("user_"):
+		return ""
+	var base := id.substr(5)
+	if base == "" or base != _slug(base):
+		return ""
+	return base
+
+
 static func get_snippet(id: String) -> Dictionary:
 	if id.begins_with("builtin_"):
 		if not _cache.has(id):
 			_cache[id] = _build_builtin(id)
 		return (_cache[id] as Dictionary).duplicate(true)
-	if id.begins_with("user_"):
-		var base := id.substr(5)
+	var base := _safe_user_base(id)
+	if base != "":
 		return _read_json(DIR.path_join(base + ".json"))
 	return {}
 
@@ -78,9 +87,10 @@ static func save_snippet(display_name: String, snippet: Dictionary) -> String:
 
 
 static func delete_template(id: String) -> bool:
-	if not id.begins_with("user_"):
+	var base := _safe_user_base(id)
+	if base == "":
 		return false
-	var path := DIR.path_join(id.substr(5) + ".json")
+	var path := DIR.path_join(base + ".json")
 	if not FileAccess.file_exists(path):
 		return false
 	return DirAccess.remove_absolute(ProjectSettings.globalize_path(path)) == OK
@@ -167,7 +177,8 @@ static func _road(net, a: Vector3, b: Vector3, profile: StringName, elbow := Vec
 		p.mode = Plan.Mode.CURVE
 		p.elbow = elbow
 		p.has_elbow = true
-	Planner.build(net, p)
+	if not Planner.build(net, p):
+		push_error("template builtin _road failed: %s -> %s %s" % [a, b, str(p.errors)])
 	return p
 
 
@@ -178,7 +189,8 @@ static func _free(net, a: Vector3, b: Vector3, profile: StringName, sdir: Vector
 	p.start = _anchor(net, a)
 	p.end = _anchor(net, b)
 	p.start_dir = sdir
-	Planner.build(net, p)
+	if not Planner.build(net, p):
+		push_error("template builtin _free failed: %s -> %s %s" % [a, b, str(p.errors)])
 	return p
 
 
@@ -193,15 +205,19 @@ static func _build_builtin(id: String) -> Dictionary:
 	var net := Network.new()
 	match id:
 		"builtin_trumpet":
-			_road(net, Vector3(-260, 0, 10), Vector3(260, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0)
-			_road(net, Vector3(-10, 0, 140), Vector3(-10, 0, 260), &"highway", Vector3(INF, 0, 0), true, 4.0)
-			_road(net, Vector3(-170, 0, 10), Vector3(-10, 0, 140), &"ramp", Vector3(-60, 0, 10))
-			_road(net, Vector3(10, 0, 140), Vector3(170, 0, 10), &"ramp", Vector3(60, 0, 10))
-			var s1 := _road(net, Vector3(10, 0, 140), Vector3(95, 12, 65), &"ramp", Vector3(40, 6, 90))
-			var s2 := _free(net, Vector3(95, 12, 65), Vector3(20, 12, -85), &"ramp", s1.end_dir)
-			_road(net, Vector3(20, 12, -85), Vector3(-170, 0, -10), &"ramp", Vector3(-70, 6, -85))
-			_road(net, Vector3(170, 0, -10), Vector3(-10, 12, 30), &"ramp", Vector3(65, 6, -45))
-			_road(net, Vector3(-10, 12, 30), Vector3(-10, 0, 140), &"ramp")
+			_road(net, Vector3(-340, 0, 10), Vector3(340, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0)
+			_road(net, Vector3(10, 0, 340), Vector3(10, 0, 160), &"highway_2", Vector3(INF, 0, 0), true, 8.0)
+			_road(net, Vector3(-220, 0, 10), Vector3(-10, 0, 220), &"ramp", Vector3(-90, 0, 90))
+			_road(net, Vector3(10, 0, 220), Vector3(220, 0, 10), &"ramp", Vector3(90, 0, 90))
+			_road(net, Vector3(10, 0, 160), Vector3(10, 12, 50), &"ramp")
+			_road(net, Vector3(10, 12, 50), Vector3(10, 12, -55), &"ramp")
+			var lp1 := _road(net, Vector3(10, 12, -55), Vector3(80, 9, -125), &"ramp", Vector3(10, 10.5, -125))
+			_free(net, Vector3(80, 9, -125), Vector3(145, 5, -60), &"ramp", lp1.end_dir)
+			_road(net, Vector3(145, 5, -60), Vector3(60, 0, -10), &"ramp", Vector3(135, 2, -32))
+			_road(net, Vector3(270, 0, -10), Vector3(165, 10, -175), &"ramp", Vector3(220, 5, -105))
+			_road(net, Vector3(165, 10, -175), Vector3(-10, 12, -65), &"ramp", Vector3(25, 12, -205))
+			_road(net, Vector3(-10, 12, -65), Vector3(-10, 12, 50), &"ramp")
+			_road(net, Vector3(-10, 12, 50), Vector3(-10, 0, 160), &"ramp")
 		"builtin_cloverleaf":
 			_road(net, Vector3(-340, 0, 10), Vector3(340, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0)
 			_road(net, Vector3(-10, 12, -340), Vector3(-10, 12, 340), &"highway", Vector3(INF, 0, 0), true, 4.0)
@@ -223,7 +239,9 @@ static func _build_builtin(id: String) -> Dictionary:
 			rs.center = Vector3(0, 12, 0)
 			rs.radius = 48.0
 			rs.profile = &"oneway_small"
-			Roundabout.build(net, rs)
+			var rb_p := Roundabout.build(net, rs)
+			if not rb_p.ok:
+				push_error("template builtin roundabout failed: " + str(rb_p.errors))
 			_road(net, Vector3(0, 12, -48), Vector3(0, 0, -220), &"road_medium")
 			_road(net, Vector3(0, 12, 48), Vector3(0, 0, 220), &"road_medium")
 			_road(net, Vector3(-210, 0, 10), Vector3(-34, 12, 34), &"ramp", Vector3(-115, 6, 34))

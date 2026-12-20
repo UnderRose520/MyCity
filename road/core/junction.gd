@@ -244,8 +244,6 @@ static func _max_trim(net, seg, nid: int, length: float) -> float:
 static func _needs_no_trim(net, nid: int) -> bool:
 	var node = net.nodes[nid]
 	var ov: Dictionary = node.overrides
-	if float(ov.get("offset", 0.0)) > 0.01:
-		return false
 	var t_ov: String = str(ov.get("type", "auto"))
 	if t_ov == "junction" or t_ov == "bend":
 		return false
@@ -258,14 +256,16 @@ static func _needs_no_trim(net, nid: int) -> bool:
 	var s1 = net.segments[segs[1]]
 	if s0.profile != s1.profile:
 		return false
+	var aligned: bool = (s0.a == nid) != (s1.a == nid) or absf(Catalog.get_profile(s0.profile).left_edge + Catalog.get_profile(s0.profile).right_edge) < 0.01
 	if t_ov == "middle":
-		return (s0.a == nid) != (s1.a == nid) or absf(Catalog.get_profile(s0.profile).left_edge + Catalog.get_profile(s0.profile).right_edge) < 0.01
+		return aligned
 	var d0: Vector3 = net.end_dir(segs[0], nid)
 	var d1: Vector3 = net.end_dir(segs[1], nid)
-	if d0.dot(d1) > cos(deg_to_rad(Tuning.MIDDLE_ANGLE_DEG)):
+	if d0.dot(d1) <= cos(deg_to_rad(Tuning.MIDDLE_ANGLE_DEG)) and aligned:
+		return true
+	if float(ov.get("offset", 0.0)) > 0.01:
 		return false
-	# 单行资源不对称时，两段方向须一致（一进一出）
-	return (s0.a == nid) != (s1.a == nid) or absf(Catalog.get_profile(s0.profile).left_edge + Catalog.get_profile(s0.profile).right_edge) < 0.01
+	return false
 
 
 static func _solve_trims(net, shape: Shape) -> void:

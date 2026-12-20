@@ -74,9 +74,19 @@ static func apply_translate(net, node_ids: PackedInt32Array, delta: Vector3) -> 
 				boundary_straight[sid] = true
 			else:
 				boundary_curved[sid] = true
+	var new_pos := {}
 	for nid in sel:
-		var np := _clamp_pos(net.nodes[nid].pos + delta)
-		net.move_node(nid, np, false)
+		new_pos[nid] = _clamp_pos(net.nodes[nid].pos + delta)
+	# 防止拖动把相连路段压成零长或极短退化段
+	for nid in sel:
+		for sid in net.nodes[nid].segments:
+			var s = net.segments[sid]
+			var pa: Vector3 = new_pos[s.a] if new_pos.has(s.a) else net.nodes[s.a].pos
+			var pb: Vector3 = new_pos[s.b] if new_pos.has(s.b) else net.nodes[s.b].pos
+			if Vector2(pb.x - pa.x, pb.z - pa.z).length() < 2.0:
+				return false
+	for nid in sel:
+		net.move_node(nid, new_pos[nid], false)
 	for sid in boundary_straight:
 		var s = net.segments[sid]
 		var span: Vector3 = net.nodes[s.b].pos - net.nodes[s.a].pos
@@ -117,12 +127,22 @@ static func rotate(net, node_ids: PackedInt32Array, angle_rad: float, pivot := V
 				internal[sid] = true
 			elif net.is_straight(sid):
 				boundary_straight[sid] = true
-	net.begin(label)
+	var new_pos := {}
 	for nid in sel:
 		var p: Vector3 = net.nodes[nid].pos
 		var rel := Vector3(p.x - c.x, 0.0, p.z - c.z)
 		var r := _rot_xz(rel, angle_rad)
-		net.move_node(nid, _clamp_pos(Vector3(c.x + r.x, p.y, c.z + r.z)), false)
+		new_pos[nid] = _clamp_pos(Vector3(c.x + r.x, p.y, c.z + r.z))
+	for nid in sel:
+		for sid in net.nodes[nid].segments:
+			var s = net.segments[sid]
+			var pa: Vector3 = new_pos[s.a] if new_pos.has(s.a) else net.nodes[s.a].pos
+			var pb: Vector3 = new_pos[s.b] if new_pos.has(s.b) else net.nodes[s.b].pos
+			if Vector2(pb.x - pa.x, pb.z - pa.z).length() < 2.0:
+				return false
+	net.begin(label)
+	for nid in sel:
+		net.move_node(nid, new_pos[nid], false)
 	for sid in internal:
 		var s = net.segments[sid]
 		net.set_handles(sid, _rot_xz(s.ha, angle_rad), _rot_xz(s.hb, angle_rad))
@@ -135,12 +155,21 @@ static func rotate(net, node_ids: PackedInt32Array, angle_rad: float, pivot := V
 
 ## 拖动路段中点弯曲手柄实时改三次贝塞尔控制柄：曲线中点精确落在 target_mid（MI-03）。
 static func apply_bend_segment(net, sid: int, target_mid: Vector3) -> bool:
-	if not net.segments.has(sid):
+	if not net.segments.has(sid) or not target_mid.is_finite():
 		return false
 	var s = net.segments[sid]
 	var p0: Vector3 = net.nodes[s.a].pos
 	var p3: Vector3 = net.nodes[s.b].pos
-	var q := target_mid * 2.0 - (p0 + p3) * 0.5
+	var chord_mid := (p0 + p3) * 0.5
+	var chord := Vector2(p3.x - p0.x, p3.z - p0.z).length()
+	var max_dev := maxf(chord * 2.0, 200.0)
+	var dev := Vector2(target_mid.x - chord_mid.x, target_mid.z - chord_mid.z)
+	if dev.length() > max_dev:
+		dev = dev.normalized() * max_dev
+	var clamped_mid := Vector3(chord_mid.x + dev.x, target_mid.y, chord_mid.z + dev.y)
+	var q := clamped_mid * 2.0 - chord_mid
+	q.x = clampf(q.x, -Tuning.MAX_COORD, Tuning.MAX_COORD)
+	q.z = clampf(q.z, -Tuning.MAX_COORD, Tuning.MAX_COORD)
 	var dy := p3.y - p0.y
 	var ha := (q - p0) * (2.0 / 3.0)
 	var hb := (q - p3) * (2.0 / 3.0)
@@ -383,36 +412,51 @@ static func apply_paste(net, snippet: Dictionary, center: Vector3, yaw_rad: floa
 	var first_id: int = net.next_id
 	var id_map := {}
 	var created_here := {}
+	var snapped_used := {}
+	var node_has_oneway := {}
+	for sd in snippet.segments:
+		var prof := StringName(str(sd.get("profile", "")))
+		if Catalog.has(prof) and Catalog.get_profile(prof).oneway:
+			node_has_oneway[int(sd.get("a", 0))] = true
+			node_has_oneway[int(sd.get("b", 0))] = true
 	for nd in snippet.nodes:
 		var local := _vec3(nd.get("p"))
 		var w := _xform_vec(local, yaw_rad, mirror_x)
 		var pos := Vector3(center.x + w.x, local.y + dy, center.z + w.z)
 		var rel_y := pos.y - Terrain.height_at(pos)
+		if absf(pos.x) > Tuning.MAX_COORD or absf(pos.z) > Tuning.MAX_COORD or rel_y > Tuning.ELEVATION_MAX + 0.01:
+			plan.add_error("out_of_bounds")
 		if rel_y < Tuning.ELEVATION_MIN - 0.01:
 			plan.add_error("below_ground")
-		# 贴合既有端点（排除本次刚创建的节点）
+		# 贴合既有端点（排除本次刚创建的节点与已被其它粘贴节点占用的节点）
 		var snapped := 0
 		for existing in net.nodes_near(pos, Tuning.MERGE_RADIUS):
-			if created_here.has(existing):
+			if created_here.has(existing) or snapped_used.has(existing):
 				continue
 			if absf(net.nodes[existing].pos.y - pos.y) < Tuning.SAME_LEVEL_DY:
 				snapped = existing
 				break
 		var nid: int
+		var old_id := int(nd.id)
 		if snapped != 0:
 			nid = snapped
+			snapped_used[snapped] = true
 		else:
 			nid = net.add_node(pos)
 			created_here[nid] = true
 			plan.new_nodes.append(nid)
+			var flags := int(nd.get("flags", 0))
+			if flags != 0:
+				net.set_node_flags(nid, flags)
 			var ov = nd.get("overrides", {})
 			if ov is Dictionary:
+				var flip_align: bool = mirror_x and not node_has_oneway.has(old_id)
 				for k in ov:
 					var val = ov[k]
-					if mirror_x and str(k) == "align":
+					if flip_align and str(k) == "align":
 						val = "right" if val == "left" else ("left" if val == "right" else val)
 					net.set_node_override(nid, str(k), val)
-		id_map[int(nd.id)] = nid
+		id_map[old_id] = nid
 	var first_profile: StringName = &"road_small"
 	var first_set := false
 	for sd in snippet.segments:
@@ -423,14 +467,46 @@ static func apply_paste(net, snippet: Dictionary, center: Vector3, yaw_rad: floa
 		if not Catalog.has(prof) or not NetSegment.MODES.has(mode):
 			plan.add_error("missing")
 			continue
+		if a == 0 or b == 0 or a == b:
+			plan.add_error("overlap")
+			continue
 		if not first_set:
 			first_profile = prof
 			first_set = true
+		var pa: Vector3 = net.nodes[a].pos
+		var pb: Vector3 = net.nodes[b].pos
+		if mode in [&"ground", &"elevated", &"bridge"]:
+			if pa.y - Terrain.height_at(pa) < -0.01 or pb.y - Terrain.height_at(pb) < -0.01:
+				plan.add_error("below_ground")
 		var ha := _xform_vec(_vec3(sd.get("ha")), yaw_rad, mirror_x)
 		var hb := _xform_vec(_vec3(sd.get("hb")), yaw_rad, mirror_x)
+		# 单行路镜像时同步反向，保持右侧通行手性（逆时针环岛/右行双幅高速）
+		if mirror_x and Catalog.get_profile(prof).oneway:
+			var tmp_n := a
+			a = b
+			b = tmp_n
+			var tmp_h := ha
+			ha = hb
+			hb = tmp_h
+			pa = net.nodes[a].pos
+			pb = net.nodes[b].pos
+		# 端点并入既有节点时，原直线段重新按实际端点拉直避免折角
+		if (snapped_used.has(a) or snapped_used.has(b)) and (ha + hb).length() < 0.05:
+			var span := pb - pa
+			ha = span / 3.0
+			hb = -span / 3.0
 		var sid: int = net.add_segment(a, b, ha, hb, prof, mode)
-		if sid != 0:
-			plan.new_segments.append(sid)
+		if sid == 0:
+			plan.add_error("overlap")
+			continue
+		# 防止与既有重合路段共存
+		var my_mid: Vector3 = net.lut(sid).at_t(0.5)
+		for os in net.nodes[a].segments:
+			if os != sid and net.segments[os].other(a) == b:
+				if net.lut(os).at_t(0.5).distance_to(my_mid) < 0.5:
+					plan.add_error("overlap")
+					break
+		plan.new_segments.append(sid)
 	plan.profile = first_profile
 	if plan.new_segments.is_empty():
 		plan.add_error("missing")

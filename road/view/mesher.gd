@@ -17,8 +17,8 @@ const PORTAL_DEPTH := -5.2   # 隧道顶板起始埋深 m
 
 
 ## 收集所有下沉隧道引道（resolve_mode == &"slope" 且穿过地面至 PORTAL_DEPTH）的地表挖洞定向矩形。
-## 返回 [Array[Vector4] pos(cx,cz,dx,dz), Array[Vector4] size(half_len,half_w,0,0)]，最多 16 个。见 03 §2.8。
-static func collect_cutouts(net, max_count := 16) -> Array:
+## 返回 [Array[Vector4] pos(cx,cz,dx,dz), Array[Vector4] size(half_len,half_w,0,0)]，最多 32 个。见 03 §2.8。
+static func collect_cutouts(net, max_count := 32) -> Array:
 	var pos_arr: Array[Vector4] = []
 	var size_arr: Array[Vector4] = []
 	for sid in net.segments:
@@ -29,7 +29,7 @@ static func collect_cutouts(net, max_count := 16) -> Array:
 		var seg = net.segments[sid]
 		var ha_end := node_height(net, seg.a)
 		var hb_end := node_height(net, seg.b)
-		if ha_end >= -0.05 and hb_end >= -0.05:
+		if ha_end >= -0.08 and hb_end >= -0.08:
 			continue
 		var prof = net.profile_of(sid)
 		var lut = net.lut(sid)
@@ -40,7 +40,7 @@ static func collect_cutouts(net, max_count := 16) -> Array:
 		var frames := _frames(net, sid, lut, s0, s1, &"slope")
 		var cs: PackedVector3Array = frames[0]
 		var hw: float = prof.half_width() + 0.15
-		# 收集该段上所有落入 [PORTAL_DEPTH, -0.02] 的连续区间
+		# 收集该段上所有落入 [PORTAL_DEPTH, -0.08] 的连续区间（与 -0.04 起墙的护壁无缝衔接）
 		var span_a := Vector3.ZERO
 		var span_b := Vector3.ZERO
 		var span_dir := Vector2.ZERO
@@ -50,7 +50,7 @@ static func collect_cutouts(net, max_count := 16) -> Array:
 			var b := cs[i + 1]
 			var ha := a.y - Terrain.height_at(a)
 			var hb := b.y - Terrain.height_at(b)
-			if maxf(ha, hb) <= PORTAL_DEPTH or minf(ha, hb) >= -0.02:
+			if maxf(ha, hb) <= PORTAL_DEPTH or minf(ha, hb) >= -0.08:
 				if has_span:
 					_push_cutout(pos_arr, size_arr, span_a, span_b, hw, max_count)
 					has_span = false
@@ -59,7 +59,7 @@ static func collect_cutouts(net, max_count := 16) -> Array:
 			var t1 := 1.0
 			var dh := hb - ha
 			if absf(dh) > 1e-5:
-				var t_top := clampf((-0.02 - ha) / dh, 0.0, 1.0)
+				var t_top := clampf((-0.08 - ha) / dh, 0.0, 1.0)
 				var t_bot := clampf((PORTAL_DEPTH - ha) / dh, 0.0, 1.0)
 				if dh < 0.0:
 					t0 = maxf(0.0, t_top)
@@ -252,15 +252,16 @@ static func _frames(net, sid: int, lut, s0: float, s1: float, rmode: StringName 
 	ss.resize(n + 1)
 	var ya: float = net.nodes[seg.a].pos.y
 	var yb: float = net.nodes[seg.b].pos.y
+	var blend_len := minf(12.0, length * 0.5)
 	for i in n + 1:
 		var s := lerpf(s0, s1, float(i) / n)
 		var t: float = lut.t_at(s)
 		var pt: Vector3 = lut.at_t(t)
-		if flat_a and s - s0 < 12.0:
-			var w := clampf((s - s0) / 12.0, 0.0, 1.0)
+		if flat_a and blend_len > 0.01 and s - s0 < blend_len:
+			var w := clampf((s - s0) / blend_len, 0.0, 1.0)
 			pt.y = lerpf(ya, pt.y, w * w * (3.0 - 2.0 * w))
-		if flat_b and s1 - s < 12.0:
-			var w := clampf((s1 - s) / 12.0, 0.0, 1.0)
+		elif flat_b and blend_len > 0.01 and s1 - s < blend_len:
+			var w := clampf((s1 - s) / blend_len, 0.0, 1.0)
 			pt.y = lerpf(yb, pt.y, w * w * (3.0 - 2.0 * w))
 		cs[i] = pt
 		rs[i] = Bezier.right_of(lut.tangent_t(t))
@@ -288,7 +289,7 @@ static func _outer_side(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Arr
 		var b := cs[i + 1] + rs[i + 1] * x
 		var ga := Terrain.height_at(a)
 		var gb := Terrain.height_at(b)
-		if rmode == &"slope" and (a.y < ga - 0.1 or b.y < gb - 0.1):
+		if rmode == &"slope" and (a.y < ga - 0.04 or b.y < gb - 0.04):
 			# 下沉坡道：埋深未到隧道顶板前画混凝土护壁，精确在 PORTAL_DEPTH 截断进入隧道管廊。见 03 §3.1。
 			var ha := a.y - ga
 			var hb := b.y - gb

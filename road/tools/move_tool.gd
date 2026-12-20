@@ -31,9 +31,11 @@ var paste_dy := 0.0
 var paste_plan = null
 
 var _press_mouse := Vector2.ZERO
+var _press_hit := Vector2i(-1, 0)
 var _drag_plane_y := 0.0
 var _drag_last_world := Vector3.ZERO
 var _drag_moved := false
+var _dragging_edit := false
 var _handle_seg := 0
 var _hover := Vector2i(-1, 0)
 var _hover_handle := 0
@@ -172,14 +174,14 @@ func refresh() -> void:
 func pointer(origin: Vector3, dir: Vector3, mouse: Vector2, pressed: bool) -> void:
 	_last = [origin, dir, mouse]
 	if state == State.PASTE:
-		var h = _plane_hit(origin, dir, 0.0)
+		var h = _plane_hit(origin, dir, paste_dy)
 		if h == null:
 			view.clear_ghost()
 			paste_plan = null
 			_update_info()
 			return
 		var pos: Vector3 = h
-		markers = [[Vector3(pos.x, pos.y + paste_dy, pos.z), "placed"]]
+		markers = [[Vector3(pos.x, paste_dy, pos.z), "placed"]]
 		guides = []
 		paste_plan = MoveOps.preview_paste(net, clipboard, pos, paste_yaw, paste_mirror, paste_dy, anarchy, _ghost_paste)
 		_update_info()
@@ -187,20 +189,23 @@ func pointer(origin: Vector3, dir: Vector3, mouse: Vector2, pressed: bool) -> vo
 	if state == State.DRAG_HANDLE and pressed:
 		var h = _plane_hit(origin, dir, _drag_plane_y)
 		if h != null and net.segments.has(_handle_seg):
+			_dragging_edit = true
 			net.begin(Text.t("弯折"))
 			if MoveOps.apply_bend_segment(net, _handle_seg, h):
 				net.commit()
 				_drag_moved = true
 			else:
 				net.rollback()
+			_dragging_edit = false
 		_sync_visuals()
 		return
 	if state == State.DRAG_MOVE and pressed:
 		var h = _plane_hit(origin, dir, _drag_plane_y)
-		if h != null:
+		if h != null and h.distance_to(_drag_last_world) <= 2000.0:
 			var delta := Vector3(h.x - _drag_last_world.x, 0.0, h.z - _drag_last_world.z)
 			if delta.length_squared() > 1e-4:
 				var all_n := selected_nodes_all()
+				_dragging_edit = true
 				net.begin(Text.t("移动"))
 				if MoveOps.apply_translate(net, all_n, delta):
 					net.commit()
@@ -208,6 +213,7 @@ func pointer(origin: Vector3, dir: Vector3, mouse: Vector2, pressed: bool) -> vo
 					_drag_moved = true
 				else:
 					net.rollback()
+				_dragging_edit = false
 		_sync_visuals()
 		return
 	if state == State.MARQUEE and pressed:
@@ -231,23 +237,9 @@ func _ghost_paste(p) -> void:
 func press(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 	_last = [origin, dir, mouse]
 	_press_mouse = mouse
+	_press_hit = Vector2i(-1, 0)
 	_drag_moved = false
-	if state == State.PASTE:
-		return
-	if state == State.PICK_HEIGHT:
-		var hit: Vector2i = snapper.pick(origin, dir, mouse)
-		var target_y := NAN
-		if hit.x == 0 and net.nodes.has(hit.y):
-			target_y = net.nodes[hit.y].pos.y
-		elif hit.x == 1 and net.segments.has(hit.y):
-			var info_hit := {}
-			snapper.pick(origin, dir, mouse, info_hit)
-			target_y = float(info_hit.get("pos", Vector3.ZERO).y)
-		if not is_nan(target_y):
-			MoveOps.align_height(net, selected_nodes_all(), target_y, Text.t("等高对齐"))
-		state = State.IDLE
-		_sync_visuals()
-		status_changed.emit()
+	if state == State.PASTE or state == State.PICK_HEIGHT:
 		return
 	var shift := Input.is_key_pressed(KEY_SHIFT)
 	var h_seg := _pick_handle(mouse)
@@ -260,6 +252,7 @@ func press(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 		_sync_visuals()
 		return
 	var hit: Vector2i = snapper.pick(origin, dir, mouse)
+	_press_hit = hit
 	if hit.x == -1:
 		if not shift:
 			sel_nodes = PackedInt32Array()
@@ -302,8 +295,22 @@ func press(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 
 func release(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 	_last = [origin, dir, mouse]
+	if state == State.PICK_HEIGHT:
+		var info_hit := {}
+		var hit: Vector2i = snapper.pick(origin, dir, mouse, info_hit)
+		var target_y := NAN
+		if hit.x == 0 and net.nodes.has(hit.y):
+			target_y = net.nodes[hit.y].pos.y
+		elif hit.x == 1 and info_hit.has("pos"):
+			target_y = float(info_hit.pos.y)
+		if not is_nan(target_y):
+			MoveOps.align_height(net, selected_nodes_all(), target_y, Text.t("等高对齐"))
+		state = State.IDLE
+		_sync_visuals()
+		status_changed.emit()
+		return
 	if state == State.PASTE:
-		var h = _plane_hit(origin, dir, 0.0)
+		var h = _plane_hit(origin, dir, paste_dy)
 		if h != null:
 			paste_plan = MoveOps.build_paste(net, clipboard, h, paste_yaw, paste_mirror, paste_dy, anarchy, Text.t("粘贴"))
 			if paste_plan.ok:
@@ -323,7 +330,12 @@ func release(origin: Vector3, dir: Vector3, mouse: Vector2) -> void:
 		_sync_visuals()
 		status_changed.emit()
 		return
+	var was_move := state == State.DRAG_MOVE
 	_finish_drag()
+	if was_move and not _drag_moved and _press_hit.x >= 0 and (sel_nodes.size() + sel_segs.size() > 1) and not Input.is_key_pressed(KEY_SHIFT):
+		sel_nodes = PackedInt32Array([_press_hit.y]) if _press_hit.x == 0 else PackedInt32Array()
+		sel_segs = PackedInt32Array([_press_hit.y]) if _press_hit.x == 1 else PackedInt32Array()
+		status_changed.emit()
 	_sync_visuals()
 
 

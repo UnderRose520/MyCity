@@ -77,21 +77,42 @@ func _test_move_ops() -> void:
 	check(near(net.nodes[n0].pos.y, 6.0, 0.01) and near(net.nodes[n3].pos.y, 6.0, 0.01), "MI-05 all nodes leveled to 6m")
 	check(net.undo(), "MI-05 undo align height")
 
-	# MI-04 提取片段 + 旋转镜像粘贴 + 对齐覆盖左右翻转 + 并点与单步撤销
-	net.begin("set_align")
-	net.set_node_override(n1, "align", "left")
+	# MI-02 防止拖动压成零长退化段 + 弯折极远地平线安全限幅
+	check(not MoveOps.translate(net, PackedInt32Array([n1]), Vector3(-60, 0, 0)), "MI-02 rejects collapse to zero-length segment")
+	var snap_far := net.to_json()
+	check(MoveOps.bend_segment(net, s0, Vector3(30, 0, 500000.0)), "MI-03 far-horizon bend clamped safely")
+	check(net.check().is_empty() and net.lut(s0).length < 1000.0, "MI-03 clamped bend keeps invariants and bounded length")
+	net.undo()
+	check(net.to_json() == snap_far, "MI-03 undo clamped bend")
+
+	# MI-04 提取片段 + 旋转镜像粘贴 + 双向对齐翻转 + flags 保留 + 越界拒绝 + 单步撤销
+	net.begin("set_align_and_flags")
+	var t0 := net.add_node(Vector3(0, 0, 220))
+	var t1 := net.add_node(Vector3(60, 0, 220))
+	var t2 := net.add_node(Vector3(120, 0, 220))
+	net.add_straight(t0, t1, &"road_small")
+	net.add_straight(t1, t2, &"road_medium")
+	net.set_node_override(t1, "align", "left")
+	net.set_node_flags(t1, 7)
 	net.commit()
-	var snip := MoveOps.extract_snippet(net, PackedInt32Array([n0, n1, n2]), PackedInt32Array(), "test_snip")
+	var snip := MoveOps.extract_snippet(net, PackedInt32Array([t0, t1, t2]), PackedInt32Array(), "test_snip")
 	check(not snip.is_empty() and snip.nodes.size() == 3 and snip.segments.size() == 2, "MI-04 extract snippet")
 	var before_paste := net.to_json()
 	var pp := MoveOps.build_paste(net, snip, Vector3(60, 0, -160), deg_to_rad(30.0), true, 12.0, false)
 	check(pp.ok and pp.new_segments.size() == 2, "MI-04 rotated+mirrored+elevated paste succeeds: " + str(pp.errors))
 	var found_right := false
+	var found_flags := false
 	for nid in pp.new_nodes:
 		if str(net.nodes[nid].overrides.get("align", "")) == "right":
 			found_right = true
-	check(found_right, "MI-04 mirror flips node align left->right")
+		if net.nodes[nid].flags == 7:
+			found_flags = true
+	check(found_right, "MI-04 mirror flips two-way node align left->right")
+	check(found_flags, "MI-04 paste restores node flags")
 	check(net.undo() and net.to_json() == before_paste, "MI-04 paste single undo")
+	# 越界标高 (> ELEVATION_MAX) 拒绝粘贴
+	var pp_oob := MoveOps.build_paste(net, snip, Vector3(60, 0, -160), 0.0, false, 65.0, false)
+	check(not pp_oob.ok and pp_oob.errors.has("out_of_bounds"), "MI-04 paste rejects elevation above ELEVATION_MAX: " + str(pp_oob.errors))
 	check(net.check().is_empty(), "MI invariants")
 
 
@@ -151,6 +172,27 @@ func _test_templates() -> void:
 		check(p.ok and net.segments.size() >= 8, "T-01 stamp rotated %s ok (%d segs, errs=%s)" % [id, net.segments.size(), str(p.errors)])
 		check(net.check().is_empty(), "T-01 invariants after " + id)
 		check(net.undo() and net.segments.is_empty(), "T-01 single undo removes stamped " + id)
+
+	# 镜像单行环岛立交：自动反转单行方向保持右行逆时针环流
+	var rb_snip := Template.get_snippet("builtin_roundabout_ic")
+	var mnet_ic := Network.new()
+	var mp := MoveOps.build_paste(mnet_ic, rb_snip, Vector3.ZERO, 0.0, true, 0.0, false)
+	check(mp.ok, "T-01 mirrored roundabout_ic builds cleanly: " + str(mp.errors))
+	var ring_segs := PackedInt32Array()
+	for sid in mnet_ic.segments:
+		if mnet_ic.segments[sid].profile == &"oneway_small":
+			ring_segs.append(sid)
+	if ring_segs.size() >= 2:
+		var s0 = mnet_ic.segments[ring_segs[0]]
+		var pa: Vector3 = mnet_ic.nodes[s0.a].pos
+		var pb: Vector3 = mnet_ic.nodes[s0.b].pos
+		# 右行逆时针（XZ 平面绕原点 +Y 轴）：a.x * b.z - a.z * b.x < 0
+		check(pa.x * pb.z - pa.z * pb.x < 0.0, "T-01 mirrored roundabout preserves CCW right-hand circulation")
+		check(not Lanes.find_route(mnet_ic, ring_segs[0], ring_segs[1], 1).is_empty(), "T-01 mirrored roundabout lane route valid")
+
+	# 路径穿越防护
+	check(Template.get_snippet("user_../road_plans/quick").is_empty(), "T-01 blocks path traversal on get_snippet")
+	check(not Template.delete_template("user_../road_plans/quick"), "T-01 blocks path traversal on delete_template")
 
 	# 保存自定义模板 -> 重读列表 -> 摆放 -> 删除清理
 	var base := Template.get_snippet("builtin_roundabout_ic")
@@ -226,10 +268,25 @@ func _test_studio_phase3() -> void:
 		"MI-01 studio marquee selects 3 nodes & 2 segs, got %d/%d" % [app.tools.move.sel_nodes.size(), app.tools.move.sel_segs.size()])
 	app._on_elevation_step(1)
 	check(near(net.nodes[n1].pos.y, 12.0, 0.01), "MI-02 PgUp lifts selected nodes to 12 m")
+	check(app.toolbar.elevation_label.text.contains("12 m"), "MI-02 toolbar elevation label reflects lifted selection")
+	# ESC 在 Move It 中先清空选区再退出工具
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	app._key(esc)
+	check(app.current_name == "move" and not app.tools.move.has_selection(), "ESC clears Move It selection before exiting tool")
 	net.undo()
 	check(near(net.nodes[n1].pos.y, 0.0, 0.01), "MI-02 undo lifts back to 0 m")
 
-	# Node Controller 工具：点选中间节点，加偏移 + 切类型
+	# 画路切隧道模式后切到 Move It 不应锁死在地下视图
+	app.set_tool("road")
+	app.set_elev_mode(&"tunnel")
+	check(app.snapper.underground, "road tunnel mode activates underground")
+	app.set_tool("move")
+	check(not app.snapper.underground, "switching to move tool exits road tunnel underground lock")
+	app.set_elev_mode(&"auto")
+
+	# Node Controller 工具：点选中间节点，加偏移 + 切类型 + C- 退回自动
 	app.set_tool("node")
 	check(app.toolbar.buttons["node_align"].visible, "Node Controller context toolbar visible")
 	app.click_at(app.rig.cam.unproject_position(Vector3(60, 0, 0)))
@@ -238,6 +295,10 @@ func _test_studio_phase3() -> void:
 	check(net.shape(n1).kind == Junction.Kind.JUNCTION, "NC-01 studio toolbar switches node to JUNCTION")
 	app._on_node_action("off_up")
 	check(near(app.tools.node.current_offset(), 2.0, 0.01), "NC-01 studio toolbar increases offset to +2m")
+	app._on_node_action("cor_down")
+	for _k in 4:
+		app._on_node_action("cor_down")
+	check(app.tools.node.current_corner() < 0.0, "NC-01 C- past 0 returns corner to auto")
 	app._on_node_action("reset")
 	check(net.nodes[n1].overrides.is_empty(), "NC-01 reset clears overrides")
 

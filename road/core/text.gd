@@ -109,6 +109,7 @@ const EN := {
 	"净空不足": "Not enough clearance",
 	"起终点重合": "Start and end overlap",
 	"不能低于地面": "Cannot go below ground",
+	"超出允许范围": "Out of valid bounds",
 	"目标已不存在": "Target no longer exists",
 	"吸附节点": "Snapped to node",
 	"吸附道路": "Snapped to road",
