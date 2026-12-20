@@ -214,7 +214,7 @@ static func build_segment(net, sid: int, lit: Batch, mark: Batch, with_marks := 
 		elif rmode == &"slope":
 			_slope_portals(lit, cs, rs, left.x0, right.x1)
 		if with_marks:
-			_markings(mark, frames, s0, s1, prof)
+			_markings(mark, frames, s0, s1, prof, net, sid)
 	if elevated:
 		_segment_pillars(lit, net, sid, rmode)
 
@@ -419,7 +419,7 @@ static func _slope_portals(lit: Batch, cs: PackedVector3Array, rs: PackedVector3
 
 
 # 标线：同向车道白虚线，对向双黄实线，外缘白实线。复用路面采样帧。见 03 §3.1。
-static func _markings(mark: Batch, frames: Array, s0: float, s1: float, prof) -> void:
+static func _markings(mark: Batch, frames: Array, s0: float, s1: float, prof, net, sid: int) -> void:
 	var lanes: Array = prof.lanes
 	if lanes.is_empty():
 		return
@@ -445,6 +445,32 @@ static func _markings(mark: Batch, frames: Array, s0: float, s1: float, prof) ->
 			_line(mark, frames, s0, s1, hi - w, w, Mat.WHITE, false)
 	if prof.oneway:
 		_arrows(mark, frames, s0, s1, lanes)
+	if s1 - s0 < 14.0:
+		return
+	var seg = net.segments[sid]
+	for nid: int in [seg.a, seg.b]:
+		if net.shape(nid).kind != Junction.Kind.JUNCTION:
+			continue
+		var turns := Lanes.lane_turns(net, sid, nid)
+		var sign_dir := 1.0 if nid == seg.b else -1.0
+		var station := s1 - 4.5 if nid == seg.b else s0 + 4.5
+		for idx: int in turns:
+			var offset: float = lanes[idx].x
+			var frame := _frame_at(frames, station)
+			var origin: Vector3 = frame[0] + frame[1] * offset + UP * MARK_LIFT
+			var right: Vector3 = frame[1] * sign_dir
+			var tip := _frame_at(frames, station + sign_dir * 1.8)
+			var forward: Vector3 = (tip[0] + tip[1] * offset + UP * MARK_LIFT - origin).normalized()
+			var tail := origin - forward * 1.8
+			var half := right * 0.13
+			mark.quad(tail - half, tail + half, origin + half, origin - half, Mat.WHITE)
+			for kind: String in turns[idx]:
+				var straight := kind == "straight"
+				var axis := forward if straight else (right if kind == "right" else -right)
+				var side := right if straight else forward
+				var base := origin + axis * (0.85 if straight else 0.55)
+				mark.quad(origin - side * 0.13, base - side * 0.13, base + side * 0.13, origin + side * 0.13, Mat.WHITE)
+				mark.tri(base - side * 0.43, base + side * 0.43, base + axis * (1.0 if straight else 0.65), Mat.WHITE)
 
 
 static func _line(mark: Batch, frames: Array, s0: float, s1: float, x: float, w: float, color: Color, dashed: bool) -> void:
@@ -531,6 +557,11 @@ static func _arrows(mark: Batch, frames: Array, s0: float, s1: float, lanes: Arr
 static func build_node(net, nid: int, lit: Batch, mark: Batch) -> void:
 	var sh = net.shape(nid)
 	var elevated := node_elevated(net, nid)
+	var imt_raw = net.nodes[nid].overrides.get("imt", {})
+	var imt: Dictionary = imt_raw if imt_raw is Dictionary else {}
+	var control: String = Lanes.traffic_control(net, nid).control
+	if control in ["lights", "yield"]:
+		_stop_bars(mark, net, sh, control)
 	var highway := true
 	var thickness := 0.0
 	var width := 0.0
@@ -552,11 +583,19 @@ static func build_node(net, nid: int, lit: Batch, mark: Batch) -> void:
 		if elevated and sh.outer.size() >= 3:
 			_fill(lit, sh.outer, Mat.CONCRETE, -thickness, -UP)
 		if sh.kind == Junction.Kind.JUNCTION:
-			_crosswalks(mark, net, sh)
+			_crosswalks(mark, sh, imt.get("crosswalks", "auto"))
 		elif sh.kind == Junction.Kind.FORK or sh.kind == Junction.Kind.MERGE:
 			_fork_markings(mark, net, sh)
 		elif sh.kind == Junction.Kind.TRANSITION:
 			_transition_markings(mark, net, sh)
+		if imt.get("guide_lines", false) and sh.kind in [Junction.Kind.JUNCTION, Junction.Kind.BEND]:
+			for edge: Lanes.Conn in Lanes.connect_node(net, nid):
+				if edge.p0.distance_to(edge.p3) < 1.0:
+					continue
+				var path := _bezier_pts(edge.p0, edge.p1, edge.p2, edge.p3, 0.65)
+				_mark_poly(mark, path, 0.14, Mat.WHITE, true, 1.5, 1.5)
+		if sh.kind in [Junction.Kind.JUNCTION, Junction.Kind.FORK, Junction.Kind.MERGE] and imt.get("filler", "none") in ["solid", "chevron"]:
+			_corner_filler(mark, sh, imt.filler == "solid")
 	# 隧道与明路在浅埋处交接节点立洞门（深埋处由坡道段在 PORTAL_DEPTH 自动立洞门）
 	if has_tunnel and has_open and node_height(net, nid) > PORTAL_DEPTH and not sh.ends.is_empty():
 		for e in sh.ends:
@@ -611,9 +650,42 @@ static func _corner_strip(lit: Batch, strip, asphalt: Color, elevated: bool, thi
 
 
 # 斑马线：路口每个有人行道的端口，在切口内侧画横道。
-static func _crosswalks(mark: Batch, net, sh) -> void:
+static func _stop_bars(mark: Batch, net, sh, control: String) -> void:
+	for arm in sh.ends:
+		if control == "yield" and not Lanes.is_yield_arm(net, sh.node, arm.seg):
+			continue
+		for idx: int in Lanes.end_lanes(net, arm.seg, sh.node, true):
+			var cut := Lanes.lane_cut(net, arm.seg, idx, sh.node, true)
+			var center: Vector3 = cut[0] - cut[1] * 0.4
+			var half: Vector3 = Bezier.right_of(cut[1]) * (net.profile_of(arm.seg).lanes[idx].w * 0.5)
+			_mark_poly(mark, PackedVector3Array([center - half, center + half]), 0.45, Mat.WHITE, control == "yield", 0.65, 0.4)
+
+
+static func _corner_filler(mark: Batch, sh, solid: bool) -> void:
+	for strip in sh.strips:
+		var points: PackedVector3Array = strip.inner
+		if points.size() < 3 or points[0].distance_to(points[-1]) < 3.0:
+			continue
+		var center := points[points.size() >> 1]
+		var inward: Vector3 = (sh.pos - center).normalized()
+		var tip := center + inward * minf(2.5, center.distance_to(sh.pos) * 0.24)
+		var lift := UP * MARK_LIFT
+		var left := center.lerp(points[0], 0.42) + inward * 0.6
+		var right := center.lerp(points[-1], 0.42) + inward * 0.6
+		if solid:
+			mark.tri(left + lift, tip + lift, right + lift, Mat.WHITE)
+		else:
+			for weight: float in [0.0, 0.38]:
+				var apex := center.lerp(tip, weight + 0.45)
+				var bar := PackedVector3Array([left.lerp(tip, weight), apex, right.lerp(tip, weight)])
+				_mark_poly(mark, bar, 0.24, Mat.WHITE)
+
+
+static func _crosswalks(mark: Batch, sh, mode: String) -> void:
+	if mode == "none":
+		return
 	for e in sh.ends:
-		if e.left_kind != "sidewalk" or e.right_kind != "sidewalk":
+		if mode != "all" and (e.left_kind != "sidewalk" or e.right_kind != "sidewalk"):
 			continue
 		var across: Vector3 = e.r - e.l
 		var span := Vector2(across.x, across.z).length()
@@ -659,8 +731,12 @@ static func _mark_poly(mark: Batch, pts: PackedVector3Array, w: float, color: Co
 			mark.quad(a + lift - r, b + lift - r, b + lift + r, a + lift + r, color, UP)
 		else:
 			var s := 0.0
-			while s < seg_len:
+			while s < seg_len - 0.00001:
 				var phase := fmod(acc + s, period)
+				if absf(phase - on_len) < 0.00001:
+					phase = on_len
+				elif period - phase < 0.00001:
+					phase = 0.0
 				if phase < on_len:
 					var take := minf(on_len - phase, seg_len - s)
 					var p0 := a.lerp(b, s / seg_len) + lift

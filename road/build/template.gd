@@ -59,7 +59,10 @@ static func _safe_user_base(id: String) -> String:
 static func get_snippet(id: String) -> Dictionary:
 	if id.begins_with("builtin_"):
 		if not _cache.has(id):
-			_cache[id] = _build_builtin(id)
+			var snippet := _build_builtin(id)
+			if snippet.is_empty():
+				return {}
+			_cache[id] = snippet
 		return (_cache[id] as Dictionary).duplicate(true)
 	var base := _safe_user_base(id)
 	if base != "":
@@ -205,36 +208,58 @@ static func _build_builtin(id: String) -> Dictionary:
 	var net := Network.new()
 	match id:
 		"builtin_trumpet":
-			_road(net, Vector3(-340, 0, 10), Vector3(340, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0)
-			_road(net, Vector3(10, 0, 340), Vector3(10, 0, 160), &"highway_2", Vector3(INF, 0, 0), true, 8.0)
-			_road(net, Vector3(-220, 0, 10), Vector3(-10, 0, 220), &"ramp", Vector3(-90, 0, 90))
-			_road(net, Vector3(10, 0, 220), Vector3(220, 0, 10), &"ramp", Vector3(90, 0, 90))
-			_road(net, Vector3(10, 0, 160), Vector3(10, 12, 50), &"ramp")
-			_road(net, Vector3(10, 12, 50), Vector3(10, 12, -55), &"ramp")
+			if not _road(net, Vector3(-340, 0, 10), Vector3(340, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0).ok:
+				return {}
+			if not _road(net, Vector3(10, 0, 340), Vector3(10, 0, 160), &"highway_2", Vector3(INF, 0, 0), true, 8.0).ok:
+				return {}
+			if not _road(net, Vector3(-220, 0, 10), Vector3(-10, 0, 220), &"ramp", Vector3(-90, 0, 90)).ok:
+				return {}
+			if not _road(net, Vector3(10, 0, 220), Vector3(220, 0, 10), &"ramp", Vector3(90, 0, 90)).ok:
+				return {}
+			if not _road(net, Vector3(10, 0, 160), Vector3(10, 12, 50), &"ramp").ok:
+				return {}
+			if not _road(net, Vector3(10, 12, 50), Vector3(10, 12, -55), &"ramp").ok:
+				return {}
 			var lp1 := _road(net, Vector3(10, 12, -55), Vector3(80, 9, -125), &"ramp", Vector3(10, 10.5, -125))
-			_free(net, Vector3(80, 9, -125), Vector3(145, 5, -60), &"ramp", lp1.end_dir)
-			_road(net, Vector3(145, 5, -60), Vector3(60, 0, -10), &"ramp", Vector3(135, 2, -32))
-			_road(net, Vector3(270, 0, -10), Vector3(165, 10, -175), &"ramp", Vector3(220, 5, -105))
-			_road(net, Vector3(165, 10, -175), Vector3(-10, 12, -65), &"ramp", Vector3(25, 12, -205))
-			_road(net, Vector3(-10, 12, -65), Vector3(-10, 12, 50), &"ramp")
-			_road(net, Vector3(-10, 12, 50), Vector3(-10, 0, 160), &"ramp")
+			if not lp1.ok:
+				return {}
+			if not _free(net, Vector3(80, 9, -125), Vector3(145, 5, -60), &"ramp", lp1.end_dir).ok:
+				return {}
+			if not _road(net, Vector3(145, 5, -60), Vector3(60, 0, -10), &"ramp", Vector3(135, 2, -32)).ok:
+				return {}
+			if not _road(net, Vector3(270, 0, -10), Vector3(165, 10, -175), &"ramp", Vector3(220, 5, -105)).ok:
+				return {}
+			if not _road(net, Vector3(165, 10, -175), Vector3(-10, 12, -65), &"ramp", Vector3(25, 12, -205)).ok:
+				return {}
+			if not _road(net, Vector3(-10, 12, -65), Vector3(-10, 12, 50), &"ramp").ok:
+				return {}
+			if not _road(net, Vector3(-10, 12, 50), Vector3(-10, 0, 160), &"ramp").ok:
+				return {}
 		"builtin_cloverleaf":
-			_road(net, Vector3(-340, 0, 10), Vector3(340, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0)
-			_road(net, Vector3(-10, 12, -340), Vector3(-10, 12, 340), &"highway", Vector3(INF, 0, 0), true, 4.0)
+			if not _road(net, Vector3(-340, 0, 10), Vector3(340, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0).ok:
+				return {}
+			if not _road(net, Vector3(-10, 12, -340), Vector3(-10, 12, 340), &"highway", Vector3(INF, 0, 0), true, 4.0).ok:
+				return {}
 			for k in 4:
 				var y0 := 0.0 if k % 2 == 0 else 12.0
 				var y1 := 12.0 - y0
-				_road(net, _rot90(Vector3(-280, y0, 10), k), _rot90(Vector3(-10, y1, 280), k), &"ramp",
-					_rot90(Vector3(-165, 6.0, 165), k))
+				if not _road(net, _rot90(Vector3(-280, y0, 10), k), _rot90(Vector3(-10, y1, 280), k), &"ramp",
+					_rot90(Vector3(-165, 6.0, 165), k)).ok:
+					return {}
 				var p_a := _rot90(Vector3(65, y0, 10), k)
 				var p_b := _rot90(Vector3(145, lerpf(y0, y1, 0.33), 85), k)
 				var p_c := _rot90(Vector3(85, lerpf(y0, y1, 0.67), 145), k)
 				var p_d := _rot90(Vector3(10, y1, 65), k)
 				var s1 := _road(net, p_a, p_b, &"ramp", _rot90(Vector3(145, lerpf(y0, y1, 0.16), 42), k))
-				_free(net, p_b, p_c, &"ramp", s1.end_dir)
-				_road(net, p_c, p_d, &"ramp", _rot90(Vector3(42, lerpf(y0, y1, 0.84), 145), k))
+				if not s1.ok:
+					return {}
+				if not _free(net, p_b, p_c, &"ramp", s1.end_dir).ok:
+					return {}
+				if not _road(net, p_c, p_d, &"ramp", _rot90(Vector3(42, lerpf(y0, y1, 0.84), 145), k)).ok:
+					return {}
 		"builtin_roundabout_ic":
-			_road(net, Vector3(-260, 0, 10), Vector3(260, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0)
+			if not _road(net, Vector3(-260, 0, 10), Vector3(260, 0, 10), &"highway", Vector3(INF, 0, 0), true, 4.0).ok:
+				return {}
 			var rs := Roundabout.Spec.new()
 			rs.center = Vector3(0, 12, 0)
 			rs.radius = 48.0
@@ -242,10 +267,17 @@ static func _build_builtin(id: String) -> Dictionary:
 			var rb_p := Roundabout.build(net, rs)
 			if not rb_p.ok:
 				push_error("template builtin roundabout failed: " + str(rb_p.errors))
-			_road(net, Vector3(0, 12, -48), Vector3(0, 0, -220), &"road_medium")
-			_road(net, Vector3(0, 12, 48), Vector3(0, 0, 220), &"road_medium")
-			_road(net, Vector3(-210, 0, 10), Vector3(-34, 12, 34), &"ramp", Vector3(-115, 6, 34))
-			_road(net, Vector3(34, 12, 34), Vector3(210, 0, 10), &"ramp", Vector3(115, 6, 34))
-			_road(net, Vector3(210, 0, -10), Vector3(34, 12, -34), &"ramp", Vector3(115, 6, -34))
-			_road(net, Vector3(-34, 12, -34), Vector3(-210, 0, -10), &"ramp", Vector3(-115, 6, -34))
+				return {}
+			if not _road(net, Vector3(0, 12, -48), Vector3(0, 0, -220), &"road_medium").ok:
+				return {}
+			if not _road(net, Vector3(0, 12, 48), Vector3(0, 0, 220), &"road_medium").ok:
+				return {}
+			if not _road(net, Vector3(-210, 0, 10), Vector3(-34, 12, 34), &"ramp", Vector3(-115, 6, 34)).ok:
+				return {}
+			if not _road(net, Vector3(34, 12, 34), Vector3(210, 0, 10), &"ramp", Vector3(115, 6, 34)).ok:
+				return {}
+			if not _road(net, Vector3(210, 0, -10), Vector3(34, 12, -34), &"ramp", Vector3(115, 6, -34)).ok:
+				return {}
+			if not _road(net, Vector3(-34, 12, -34), Vector3(-210, 0, -10), &"ramp", Vector3(-115, 6, -34)).ok:
+				return {}
 	return MoveOps.extract_snippet(net, PackedInt32Array(net.nodes.keys()), PackedInt32Array(net.segments.keys()), id)

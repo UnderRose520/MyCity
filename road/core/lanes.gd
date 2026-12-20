@@ -57,6 +57,8 @@ static func lane_cut(net, sid: int, lane_idx: int, nid: int, incoming: bool) -> 
 	var seg_right := Bezier.right_of(seg_tan)
 	var x: float = float(prof.lanes[lane_idx].x)
 	var pos := center + seg_right * x
+	if trim > 0.01 and net.nodes[nid].overrides.get("flat", false):
+		pos.y = net.nodes[nid].pos.y
 	var out_dir := seg_tan if at_start else -seg_tan
 	var flow_dir := -out_dir if incoming else out_dir
 	return [pos, flow_dir]
@@ -195,6 +197,34 @@ static func connect_node(net, nid: int) -> Array:
 					out.append(_make_conn(net, nid, left_s, il[l - 1], trunk, outs[mid_o], "merge"))
 		_:
 			_connect_junction(net, nid, sh, out)
+	var links = net.nodes[nid].overrides.get("lane_links", [])
+	if not links is Array or links.is_empty():
+		return out
+	var manual := {}
+	var seen := {}
+	for link in links:
+		if not link is Array or link.size() != 4:
+			continue
+		if not link.all(func(value): return (value is int or value is float) and value == int(value)):
+			continue
+		var src := Vector2i(link[0], link[1])
+		var dst := Vector2i(link[2], link[3])
+		var key := Vector4i(src.x, src.y, dst.x, dst.y)
+		if seen.has(key) or src.x not in net.nodes[nid].segments or dst.x not in net.nodes[nid].segments:
+			continue
+		if src.y not in end_lanes(net, src.x, nid, true) or dst.y not in end_lanes(net, dst.x, nid, false):
+			continue
+		manual[src] = true
+		var angle := rad_to_deg(Bezier.signed_angle(-net.end_dir(src.x, nid), net.end_dir(dst.x, nid)))
+		var kind := "left" if angle < -35.0 else ("right" if angle > 35.0 else "straight")
+		match sh.kind:
+			Junction.Kind.FORK: kind = "fork"
+			Junction.Kind.MERGE: kind = "merge"
+			Junction.Kind.TRANSITION: kind = "transition"
+		seen[key] = _make_conn(net, nid, src.x, src.y, dst.x, dst.y, kind)
+	if not manual.is_empty():
+		out = out.filter(func(edge: Conn): return not manual.has(Vector2i(edge.in_seg, edge.in_lane)))
+		out.append_array(seen.values())
 	return out
 
 
@@ -304,3 +334,134 @@ static func find_route(net, from_seg: int, to_seg: int, from_dir := 1, allow_lan
 		k = prev[k]
 	segs.reverse()
 	return segs
+
+
+static func lane_turns(net, sid: int, nid: int) -> Dictionary:
+	var turns := {}
+	for edge: Conn in connect_node(net, nid):
+		if edge.in_seg != sid or edge.kind not in ["left", "straight", "right"]:
+			continue
+		if not turns.has(edge.in_lane):
+			var kinds: Array[String] = []
+			turns[edge.in_lane] = kinds
+		if edge.kind not in turns[edge.in_lane]:
+			turns[edge.in_lane].append(edge.kind)
+	return turns
+
+
+static func traffic_control(net, nid: int) -> Dictionary:
+	var settings := {"control": "auto", "cycle": 24.0, "yield_segs": []}
+	var custom = net.nodes[nid].overrides.get("traffic", {})
+	if custom is Dictionary:
+		settings.merge(custom, true)
+	if float(settings.cycle) <= 0.0:
+		settings.cycle = 24.0
+	return settings
+
+
+static func signal_phases(net, nid: int) -> Array:
+	var arms: Array[int] = []
+	for arm in net.shape(nid).ends:
+		if not end_lanes(net, arm.seg, nid, true).is_empty():
+			arms.append(arm.seg)
+	var phases := []
+	while not arms.is_empty():
+		var first: int = arms.pop_front()
+		var phase := [first]
+		var best := -0.94
+		var partner := 0
+		for other: int in arms:
+			var dot: float = net.end_dir(first, nid).dot(net.end_dir(other, nid))
+			if dot < best:
+				best = dot
+				partner = other
+		if partner != 0:
+			phase.append(partner)
+			arms.erase(partner)
+		phases.append(phase)
+	return phases
+
+
+static func is_green(net, nid: int, in_seg: int, sim_time: float) -> bool:
+	var rules := traffic_control(net, nid)
+	if rules.control != "lights":
+		return true
+	var phases := signal_phases(net, nid)
+	if phases.is_empty():
+		return false
+	var duration: float = float(rules.cycle) / phases.size()
+	var time := fposmod(sim_time, rules.cycle)
+	var index := mini(floori(time / duration), phases.size() - 1)
+	return in_seg in phases[index] and (duration <= 2.0 or time - index * duration < duration - 2.0)
+
+
+static func is_yield_arm(net, nid: int, in_seg: int) -> bool:
+	var rules := traffic_control(net, nid)
+	if rules.control != "yield" or in_seg not in net.nodes[nid].segments:
+		return false
+	if not rules.yield_segs.is_empty():
+		for sid in rules.yield_segs:
+			if (sid is int or sid is float) and sid == in_seg:
+				return true
+		return false
+	var width: float = net.profile_of(in_seg).width()
+	for sid: int in net.nodes[nid].segments:
+		if net.profile_of(sid).width() > width:
+			return true
+	return false
+
+
+static func speed_limit(net, sid: int) -> float:
+	return maxf(5.0, net.profile_of(sid).speed / 3.6)
+
+
+static func find_route_weighted(net, from_seg: int, to_seg: int, from_dir := 1, allow_lane_change := true) -> Array:
+	var route: Array[Vector2i] = []
+	if not net.segments.has(from_seg) or not net.segments.has(to_seg):
+		return route
+	var costs := {}
+	var previous := {}
+	var frontier := {}
+	var connections := {}
+	var lanes: Array = net.profile_of(from_seg).lanes
+	for idx: int in lanes.size():
+		if from_dir == 0 or lanes[idx].dir == from_dir:
+			var start := Vector2i(from_seg, idx)
+			costs[start] = net.lut(from_seg).length / speed_limit(net, from_seg)
+			frontier[start] = costs[start]
+	while not frontier.is_empty():
+		var current := Vector2i.ZERO
+		var cost := INF
+		for key: Vector2i in frontier:
+			if frontier[key] < cost:
+				current = key
+				cost = frontier[key]
+		frontier.erase(current)
+		if current.x == to_seg:
+			route.append(current)
+			while previous.has(current):
+				current = previous[current]
+				route.append(current)
+			route.reverse()
+			break
+		lanes = net.profile_of(current.x).lanes
+		var direction: int = lanes[current.y].dir
+		var seg = net.segments[current.x]
+		var ahead: int = seg.b if direction == 1 else seg.a
+		if not connections.has(ahead):
+			connections[ahead] = connect_node(net, ahead)
+		var neighbors := {}
+		for edge: Conn in connections[ahead]:
+			if edge.in_seg == current.x and edge.in_lane == current.y:
+				neighbors[Vector2i(edge.out_seg, edge.out_lane)] = net.lut(edge.out_seg).length / speed_limit(net, edge.out_seg)
+		if allow_lane_change and net.lut(current.x).length >= 20.0:
+			for idx: int in [current.y - 1, current.y + 1]:
+				if idx >= 0 and idx < lanes.size() and lanes[idx].dir == direction:
+					neighbors[Vector2i(current.x, idx)] = 1.5
+		for dest: Vector2i in neighbors:
+			var total: float = cost + neighbors[dest]
+			if total < costs.get(dest, INF):
+				costs[dest] = total
+				frontier[dest] = total
+				previous[dest] = current
+	return route

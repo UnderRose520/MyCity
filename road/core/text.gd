@@ -5,6 +5,23 @@ extends RefCounted
 const Lang = preload("res://core/i18n.gd")
 
 const EN := {
+	"车道": "Lanes",
+	"车流": "Traffic",
+	"拥堵": "Heat",
+	"管制": "Control",
+	"让行": "Yield",
+	"红绿灯": "Lights",
+	"引导线": "Guides",
+	"斑马线": "Crosswalks",
+	"填充": "Filler",
+	"全部": "All",
+	"无": "None",
+	"斜纹": "Chevron",
+	"实心": "Solid",
+	"清连线": "Clear Links",
+	"点击路口编辑车道": "Pick a junction to edit lanes",
+	"选择驶入车道": "Select an incoming lane",
+	"点击驶出车道切换连线": "Pick an exit to toggle a link",
 	"画路": "Road",
 	"环岛": "Roundabout",
 	"移动": "Move",

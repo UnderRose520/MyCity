@@ -32,6 +32,7 @@ func _process(_delta: float) -> void:
 func _draw() -> void:
 	var font := get_theme_default_font()
 	if tool != null and cam != null:
+		_draw_lanes()
 		if tool.marquee.has_area():
 			draw_rect(tool.marquee, Color(0.35, 0.78, 1.0, 0.16), true)
 			draw_rect(tool.marquee, Color(0.45, 0.85, 1.0, 0.9), false, 1.5)
@@ -98,6 +99,31 @@ func _draw() -> void:
 		var r := Rect2(Vector2(size.x * 0.5 - tw * 0.5 - 14, 48), Vector2(tw + 28, 34))
 		draw_rect(r, Color(0.08, 0.1, 0.12, 0.88))
 		draw_string(font, r.position + Vector2(14, 23), toast, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
+
+
+func _draw_lanes() -> void:
+	for arc: Array in tool.lane_arcs:
+		var points: PackedVector3Array = arc[0]
+		var color: Color = arc[1]
+		for idx: int in range(1, points.size()):
+			var line := _project_segment(points[idx - 1], points[idx])
+			if line.size() != 2:
+				continue
+			draw_line(line[0], line[1], color, 2.5, true)
+			if idx == floori(points.size() * 0.76):
+				var direction: Vector2 = (line[1] - line[0]).normalized()
+				var side := direction.orthogonal() * 4.5
+				var base: Vector2 = line[1] - direction * 5.0
+				if not direction.is_zero_approx():
+					draw_colored_polygon(PackedVector2Array([base + side, base - side, base + direction * 10.0]), color)
+	for dot: Array in tool.lane_dots:
+		if cam.is_position_behind(dot[0]):
+			continue
+		var center := cam.unproject_position(dot[0])
+		draw_circle(center, 7.0, dot[1], true, -1.0, true)
+		draw_arc(center, 7.0, 0.0, TAU, 24, Color("14232e"), 1.8, true)
+		if dot[2]:
+			draw_arc(center, 10.0, 0.0, TAU, 32, Color.WHITE, 2.0, true)
 
 
 func _project_segment(a: Vector3, b: Vector3) -> Array:

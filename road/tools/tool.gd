@@ -9,6 +9,8 @@ var info: Array = []
 ## 屏幕叠加标记（世界坐标）：吸附点、导向线、框选矩形，由应用层绘制。
 var markers: Array = []
 var guides: Array = []
+var lane_arcs: Array = []
+var lane_dots: Array = []
 var marquee := Rect2()
 
 
@@ -29,6 +31,8 @@ func deactivate() -> void:
 	info = []
 	markers = []
 	guides = []
+	lane_arcs.clear()
+	lane_dots.clear()
 	marquee = Rect2()
 
 

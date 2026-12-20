@@ -19,6 +19,7 @@ signal step_selected(step: float)
 signal radius_step(direction: int)
 signal move_action(name: String)
 signal node_action(name: String)
+signal lane_action(name: String)
 signal template_selected(id: String)
 signal template_action(name: String)
 signal action(name: String)
@@ -41,6 +42,7 @@ var _road_only: Array = []
 var _round_only: Array = []
 var _move_only: Array = []
 var _node_only: Array = []
+var _lane_only: Array = []
 var _template_only: Array = []
 var _elev_controls: Array = []
 var _mode_snap_controls: Array = []
@@ -113,6 +115,7 @@ func _build() -> void:
 	_button(r, "tool_roundabout", Text.t("环岛"), "tool").pressed.connect(func(): tool_selected.emit("roundabout"))
 	_button(r, "tool_move", Text.t("移动"), "tool").pressed.connect(func(): tool_selected.emit("move"))
 	_button(r, "tool_node", Text.t("节点"), "tool").pressed.connect(func(): tool_selected.emit("node"))
+	_button(r, "tool_lane", Text.t("车道"), "tool").pressed.connect(func(): tool_selected.emit("lane"))
 	_button(r, "tool_template", Text.t("模板"), "tool").pressed.connect(func(): tool_selected.emit("template"))
 	_button(r, "tool_upgrade", Text.t("升级"), "tool").pressed.connect(func(): tool_selected.emit("upgrade"))
 	_button(r, "tool_bulldoze", Text.t("拆除"), "tool").pressed.connect(func(): tool_selected.emit("bulldoze"))
@@ -187,6 +190,12 @@ func _build() -> void:
 	var b_nr := _button(r, "node_reset", Text.t("重置"))
 	b_nr.pressed.connect(func(): node_action.emit("reset"))
 	_node_only = [b_no_d, node_offset_label, b_no_u, b_nc_d, node_corner_label, b_nc_u, b_na, b_nt, b_nf, b_nr]
+	var labels := {"control": "管制", "guides": "引导线", "crosswalks": "斑马线", "filler": "填充", "clear": "清连线", "reset": "重置"}
+	for key: String in labels:
+		var lane_button := _button(r, "lane_" + key, Text.t(labels[key]), "", key == "guides")
+		lane_button.add_theme_font_size_override("font_size", 14)
+		lane_button.pressed.connect(lane_action.emit.bind(key))
+		_lane_only.append(lane_button)
 
 	# 立交模板上下文
 	var tpl_opt := OptionButton.new()
@@ -259,6 +268,10 @@ func _build() -> void:
 	popup.id_pressed.connect(func(id): action.emit(MORE[id]))
 	buttons["act_more"] = more
 	r.add_child(more)
+	var traffic := _button(r, "opt_traffic", Text.t("车流"), "", true)
+	traffic.toggled.connect(func(on: bool): toggled_option.emit("traffic", on))
+	var heat := _button(r, "opt_heat", Text.t("拥堵"), "", true)
+	heat.toggled.connect(func(on: bool): toggled_option.emit("heat", on))
 	_sep(r)
 	for prof in Catalog.all():
 		var id: StringName = prof.id
@@ -273,6 +286,7 @@ func set_tool_context(tool_name: String) -> void:
 	var is_round := tool_name == "roundabout"
 	var is_move := tool_name == "move"
 	var is_node := tool_name == "node"
+	var is_lane := tool_name == "lane"
 	var is_tpl := tool_name == "template"
 	for ctrl in _road_only:
 		ctrl.visible = is_road
@@ -282,14 +296,30 @@ func set_tool_context(tool_name: String) -> void:
 		ctrl.visible = is_move
 	for ctrl in _node_only:
 		ctrl.visible = is_node
+	for ctrl in _lane_only:
+		ctrl.visible = is_lane
 	for ctrl in _template_only:
 		ctrl.visible = is_tpl
 	for ctrl in _mode_snap_controls:
 		ctrl.visible = is_road or is_round
 	for ctrl in _anarchy_controls:
-		ctrl.visible = not is_node
+		ctrl.visible = not is_node and not is_lane
 	for ctrl in _elev_controls:
-		ctrl.visible = not is_node
+		ctrl.visible = not is_node and not is_lane
+
+
+func set_lane_status(has_node: bool, overrides: Dictionary) -> void:
+	var raw = overrides.get("imt", {})
+	var imt: Dictionary = raw if raw is Dictionary else {}
+	var traffic = overrides.get("traffic", {})
+	var control: String = traffic.get("control", "auto") if traffic is Dictionary else "auto"
+	var names := {"auto": "自动", "yield": "让行", "lights": "红绿灯", "none": "无", "all": "全部", "chevron": "斜纹", "solid": "实心"}
+	buttons.lane_control.text = Text.t("管制") + "\n" + Text.t(names.get(control, "自动"))
+	buttons.lane_crosswalks.text = Text.t("斑马线") + "\n" + Text.t(names.get(imt.get("crosswalks", "auto"), "自动"))
+	buttons.lane_filler.text = Text.t("填充") + "\n" + Text.t(names.get(imt.get("filler", "none"), "无"))
+	buttons.lane_guides.set_pressed_no_signal(imt.get("guide_lines", false))
+	for ctrl: Button in _lane_only:
+		ctrl.disabled = not has_node
 
 
 func set_templates(items: Array, active_id: String) -> void:

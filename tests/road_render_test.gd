@@ -3,6 +3,7 @@ extends "res://tests/road_check.gd"
 ## 苜蓿叶与四层定向立交、幽灵预览（含平行路）、桌面与窄屏中英布局检查。
 
 const Studio = preload("res://road/app/road_studio.tscn")
+const Lanes = preload("res://road/core/lanes.gd")
 const Anchor = preload("res://road/build/anchor.gd")
 const Plan = preload("res://road/build/plan.gd")
 const Planner = preload("res://road/build/planner.gd")
@@ -176,6 +177,126 @@ func build_stack(o: Vector3) -> void:
 		road(p_drop, p_end, &"ramp", o + _rot90(Vector3(38, lerpf(top_y, y1, 0.72), -200), k))
 
 
+func _click(pos: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = pos
+	motion.global_position = pos
+	root.push_input(motion, true)
+	await process_frame
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = pos
+		event.global_position = pos
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
+		event.pressed = down
+		root.push_input(event, true)
+		await process_frame
+
+
+func _check_trumpet() -> void:
+	var net = app.net
+	var incoming := {}
+	var outgoing := {}
+	var west := Vector3.INF
+	for node in net.nodes.values():
+		if node.segments.size() == 1 and net.segments[node.segments[0]].a == node.id and node.pos.x < west.x:
+			west = node.pos
+	check(west.is_finite(), "T-01 placed trumpet has ports")
+	if not west.is_finite():
+		return
+	var origin := west + Vector3(340, 0, -10)
+	var ports := {"W": Vector2(-340, 10), "E": Vector2(340, -10), "S": Vector2(10, 340)}
+	for node in net.nodes.values():
+		if node.segments.size() != 1:
+			continue
+		var sid: int = node.segments[0]
+		var offset: Vector3 = node.pos - origin
+		var entry: bool = net.segments[sid].a == node.id
+		var endpoints := incoming if entry else outgoing
+		var port := "W" if offset.x < -330 else ("E" if offset.x > 330 else "S")
+		var expected: Vector2 = ports[port]
+		if not entry:
+			expected *= Vector2(-1, 1) if port == "S" else Vector2(1, -1)
+		check(not endpoints.has(port) and Vector2(offset.x, offset.z).distance_to(expected) < 1.5, "T-01 unique port " + port)
+		endpoints[port] = sid
+	var branches := {
+		"WS": [Vector2(-220, 10), Vector2(-10, 220)],
+		"SE": [Vector2(10, 220), Vector2(220, 10)],
+		"ES": [Vector2(270, -10), Vector2(-10, 160)],
+		"SW": [Vector2(10, 160), Vector2(60, -10)],
+	}
+	for src in ports:
+		for dst in ports:
+			if src == dst:
+				continue
+			var route := Lanes.find_route(net, incoming.get(src, 0), outgoing.get(dst, 0), 1)
+			var ramps := PackedInt32Array()
+			for sid in route:
+				if net.segments[sid].profile == &"ramp":
+					ramps.append(sid)
+			var pair: String = src + dst
+			var correct := not route.is_empty() and ramps.is_empty() and not branches.has(pair)
+			if branches.has(pair) and not ramps.is_empty():
+				var start: Vector3 = net.nodes[net.segments[ramps[0]].a].pos - origin
+				var finish: Vector3 = net.nodes[net.segments[ramps[-1]].b].pos - origin
+				correct = Vector2(start.x, start.z).distance_to(branches[pair][0]) < 1.5 and Vector2(finish.x, finish.z).distance_to(branches[pair][1]) < 1.5
+			check(correct, "T-01 port and ramp " + pair + " " + str(ramps))
+			print("T-01 ", pair, " route=", route, " ramps=", ramps)
+
+
+func _lane_shots(prefix: String, narrow: bool) -> void:
+	var nid: int = app.net.nodes_near(Vector3.ZERO, 1.0)[0]
+	cam(Vector3(0, 0, 13 if narrow else 5), 96 if narrow else 82, 0, 74)
+	app.overlay.toast = ""
+	app.set_tool("lane")
+	app.click_at(app.rig.cam.unproject_position(Vector3.ZERO))
+	var lane = app.tools.lane
+	check(lane.selected == nid and not lane.lane_arcs.is_empty(), "TM-02 select city cross")
+	lane.cycle_control()
+	lane.cycle_control()
+	lane.toggle_guides()
+	lane.cycle_filler()
+	app.pointer_at(Vector2(8, 8))
+	await process_frame
+	await process_frame
+	var scroll: ScrollContainer = app.toolbar.row_main.get_parent()
+	scroll.ensure_control_visible(app.toolbar.buttons.lane_reset)
+	var bar: Rect2 = app.toolbar.blocking_rect()
+	var clear_map := Rect2(Vector2.ZERO, Vector2(bar.size.x, bar.position.y)).grow(-10.0)
+	var cuts_visible := true
+	for dot: Array in lane.lane_dots:
+		cuts_visible = cuts_visible and clear_map.has_point(app.rig.cam.unproject_position(dot[0]))
+	check(cuts_visible, "TM-02 lane dots above toolbar")
+	var smallest := Vector2(INF, INF)
+	for button: Control in app.toolbar.buttons.values():
+		if button.visible:
+			smallest = smallest.min(button.size)
+	check(smallest.x >= 48.0 and smallest.y >= 48.0 and bar.size.y <= root.get_visible_rect().size.y * 0.35, "lane toolbar size")
+	print("lane layout ", bar.size, " smallest ", smallest)
+	await shot(prefix + "_lane_tmpe_imt")
+	scroll.scroll_horizontal = 0
+	app.set_tool("")
+	cam(Vector3(0, 0, 14), 124, -22, 58)
+	app.set_traffic(true)
+	var sim = app.traffic
+	var phases := Lanes.signal_phases(app.net, nid)
+	for frame: int in 160:
+		if frame % 36 == 0:
+			for phase: Array in phases:
+				for sid: int in phase:
+					var direction := 1 if app.net.segments[sid].b == nid else -1
+					sim.spawn_direct(sid, phase[1] if sid == phase[0] else phase[0], direction)
+		sim.tick(0.05)
+	app.traffic_view.sync()
+	check(sim.agent_count() >= 4 and app.traffic_view._lights.mesh != null, "SIM-02 live traffic and lights")
+	await shot(prefix + "_traffic_sim")
+	app.set_traffic(false)
+	sim.clear()
+	for edit: int in 4:
+		app.net.undo()
+
+
 func _cases() -> void:
 	out_dir = _arg("out", out_dir)
 	var size_arg := _arg("size", "")
@@ -211,6 +332,7 @@ func _cases() -> void:
 	# 1. 城市十字与环岛改造
 	cam(Vector3(0, 0, 0), 150, -30, 48)
 	await shot(prefix + "_city_cross")
+	await _lane_shots(prefix, vp.x < 1000.0)
 	cam(Vector3(-160, 0, 160), 185, -20, 56)
 	app.set_tool("roundabout")
 	await shot(prefix + "_roundabout_converted")
@@ -284,13 +406,46 @@ func _cases() -> void:
 	await shot(prefix + "_node_controller")
 	app._on_node_action("reset")
 
-	# 10. 立交模板工具：喇叭立交蓝色幽灵预览
-	app.set_tool("template")
-	app._on_template_selected("builtin_trumpet")
-	cam(Vector3(-750, 10, -150), 540, -30, 48)
-	app.pointer_at(cam3.unproject_position(Vector3(-750, 0, -150)))
+	app.do_action("new")
+	await process_frame
+	await _click(app.toolbar.buttons.tool_template.get_global_rect().get_center())
+	await process_frame
+	await process_frame
+	var picker: OptionButton = app.toolbar.buttons.tpl_select
+	check(app.current_name == "template" and picker.visible and picker.selected == 0, "T-01 toolbar opens trumpet")
+	picker.item_selected.emit(0)
+	var scroll: ScrollContainer = app.toolbar.row_main.get_parent()
+	var mirror: Button = app.toolbar.buttons.tpl_mirror
+	for step in 8:
+		if scroll.get_global_rect().encloses(mirror.get_global_rect()):
+			break
+		var wheel := InputEventMouseButton.new()
+		wheel.position = scroll.get_global_rect().get_center()
+		wheel.button_index = MOUSE_BUTTON_WHEEL_RIGHT
+		wheel.pressed = true
+		root.push_input(wheel, true)
+		wheel.pressed = false
+		root.push_input(wheel, true)
+		await process_frame
+	print("T-01 toolbar scroll=", scroll.scroll_horizontal, " mirror=", mirror.get_global_rect())
+	check(scroll.get_global_rect().encloses(mirror.get_global_rect()), "T-01 mirror reachable by scrolling")
+	await _click(mirror.get_global_rect().get_center())
+	check(app.tools.template.mirror, "T-01 mirror accepts click")
+	await _click(mirror.get_global_rect().get_center())
+	cam(Vector3(0, 0, 140), 920, 0, 75)
+	var location := cam3.unproject_position(Vector3.ZERO)
+	app.pointer_at(location)
+	var tool = app.tools.template
+	check(tool.template_id == "builtin_trumpet" and not tool.anarchy and not tool.mirror and tool.plan != null and tool.plan.ok and app.net.segments.is_empty() and app.view._ghost.mesh != null, "T-01 valid preview on blank map")
 	await shot(prefix + "_template_preview")
+	await _click(location)
 	app.set_tool("road")
+	check(not app.net.segments.is_empty() and app.net.segments.size() == tool.snippet.segments.size() and app.net.check().is_empty(), "T-01 full template committed")
+	print("T-01 placed nodes=", app.net.nodes.size(), " segments=", app.net.segments.size())
+	_check_trumpet()
+	await shot(prefix + "_template_placed")
+	app.do_action("undo")
+	check(app.net.segments.is_empty() and app.net.nodes.is_empty(), "T-01 undo restores blank map")
 
 	print("render shots: ", shots)
 	print("view chunks ", app.view.chunk_count(), " entities ", app.view.entity_count(), " last rebuild ms ", app.view.stats.last_ms)

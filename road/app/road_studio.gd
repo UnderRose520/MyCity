@@ -12,6 +12,9 @@ const RoadTool = preload("res://road/tools/road_tool.gd")
 const RoundaboutTool = preload("res://road/tools/roundabout_tool.gd")
 const MoveTool = preload("res://road/tools/move_tool.gd")
 const NodeTool = preload("res://road/tools/node_tool.gd")
+const LaneTool = preload("res://road/tools/lane_tool.gd")
+const Traffic = preload("res://road/sim/traffic.gd")
+const TrafficView = preload("res://road/view/traffic_view.gd")
 const TemplateTool = preload("res://road/tools/template_tool.gd")
 const UpgradeTool = preload("res://road/tools/upgrade_tool.gd")
 const BulldozeTool = preload("res://road/tools/bulldoze_tool.gd")
@@ -27,6 +30,8 @@ const SAVE_DIR := "user://road_plans"
 const QUICK_SAVE := "user://road_plans/quick.json"
 
 var net := Network.new()
+var traffic := Traffic.new()
+var traffic_view := TrafficView.new()
 var view := NetView.new()
 var rig := CameraRig.new()
 var ui_layer := CanvasLayer.new()
@@ -56,6 +61,9 @@ func _ready() -> void:
 	view.name = "NetView"
 	add_child(view)
 	view.bind(net)
+	traffic.bind(net)
+	add_child(traffic_view)
+	traffic_view.bind(net, traffic)
 	snapper = Snapper.new(net, rig.cam)
 	var road := RoadTool.new()
 	var roundabout := RoundaboutTool.new()
@@ -69,6 +77,7 @@ func _ready() -> void:
 		["roundabout", roundabout],
 		["move", move],
 		["node", node_ctrl],
+		["lane", LaneTool.new()],
 		["template", tpl],
 		["upgrade", upgrade],
 		["bulldoze", bulldoze],
@@ -77,6 +86,7 @@ func _ready() -> void:
 		tools[pair[0]] = pair[1]
 	move.status_changed.connect(_sync_ui)
 	node_ctrl.selection_changed.connect(_sync_ui)
+	tools.lane.selection_changed.connect(_sync_ui)
 	net.changed.connect(_on_net_changed)
 	net.history_changed.connect(_on_history)
 	add_child(ui_layer)
@@ -217,6 +227,7 @@ func _build_ui() -> void:
 	toolbar.radius_step.connect(_on_radius_step)
 	toolbar.move_action.connect(_on_move_action)
 	toolbar.node_action.connect(_on_node_action)
+	toolbar.lane_action.connect(_on_lane_action)
 	toolbar.template_selected.connect(_on_template_selected)
 	toolbar.template_action.connect(_on_template_action)
 	toolbar.action.connect(do_action)
@@ -286,6 +297,10 @@ func _sync_ui() -> void:
 	var has_n: bool = nt.selected != 0 and net.nodes.has(nt.selected)
 	toolbar.set_node_status(has_n, nt.current_offset(), nt.current_corner(), nt.current_align(), nt.current_type(), nt.current_flat())
 	toolbar.set_history(net.can_undo(), net.can_redo())
+	var nid: int = tools.lane.selected
+	toolbar.set_lane_status(net.nodes.has(nid), net.nodes[nid].overrides if net.nodes.has(nid) else {})
+	toolbar.buttons.opt_traffic.set_pressed_no_signal(traffic.enabled)
+	toolbar.buttons.opt_heat.set_pressed_no_signal(traffic_view.show_congestion)
 	toolbar.buttons.opt_anarchy.set_pressed_no_signal(tools.road.anarchy)
 	toolbar.buttons.opt_snap.set_pressed_no_signal(snapper.snapping)
 	toolbar.buttons.opt_parallel.set_pressed_no_signal(tools.road.parallel)
@@ -331,7 +346,7 @@ func set_profile(id: StringName) -> void:
 	else:
 		tools.road.profile = id
 		tools.upgrade.profile = id
-	if current_name in ["bulldoze", "move", "node", "template", ""]:
+	if current_name in ["bulldoze", "move", "node", "lane", "template", ""]:
 		set_tool("road")
 	elif current != null:
 		current.refresh()
@@ -473,7 +488,48 @@ func _on_parallel_gap(gap: float) -> void:
 		tools.road.refresh()
 
 
+func _on_lane_action(name: String) -> void:
+	if current_name != "lane":
+		return
+	match name:
+		"control": current.cycle_control()
+		"guides": current.toggle_guides()
+		"crosswalks": current.cycle_crosswalks()
+		"filler": current.cycle_filler()
+		"clear": current.clear_lane_links()
+		"reset": current.reset_lane_node()
+
+
+func _process(delta: float) -> void:
+	if traffic.enabled:
+		traffic.tick(delta)
+		traffic_view.sync()
+	if current_name == "lane" and tools.lane.selected != 0:
+		overlay.queue_redraw()
+
+
+func set_traffic(on: bool) -> void:
+	traffic.enabled = on
+	traffic_view.sync()
+	_sync_ui()
+
+
+func set_congestion_view(on: bool) -> void:
+	traffic_view.show_congestion = on
+	if on and not traffic.enabled:
+		set_traffic(true)
+	else:
+		traffic_view.sync()
+		_sync_ui()
+
+
 func _on_option(name: String, on: bool) -> void:
+	if name == "traffic":
+		set_traffic(on)
+		return
+	if name == "heat":
+		set_congestion_view(on)
+		return
 	if name == "snap":
 		snapper.snapping = on
 	elif name == "anarchy":
@@ -711,6 +767,9 @@ func _two_finger(event: InputEventScreenDrag) -> void:
 func _key(event: InputEventKey) -> void:
 	var ctrl := event.ctrl_pressed or event.meta_pressed
 	match event.keycode:
+		KEY_T:
+			if not ctrl and not event.echo:
+				set_traffic(not traffic.enabled)
 		KEY_ESCAPE:
 			if current_name == "road" and not tools.road.points.is_empty():
 				tools.road.points = []
