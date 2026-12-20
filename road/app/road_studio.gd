@@ -493,6 +493,7 @@ func _on_lane_action(name: String) -> void:
 		return
 	match name:
 		"control": current.cycle_control()
+		"priority": current.cycle_priority()
 		"guides": current.toggle_guides()
 		"crosswalks": current.cycle_crosswalks()
 		"filler": current.cycle_filler()

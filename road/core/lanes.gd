@@ -356,6 +356,8 @@ static func traffic_control(net, nid: int) -> Dictionary:
 		settings.merge(custom, true)
 	if float(settings.cycle) <= 0.0:
 		settings.cycle = 24.0
+	if not (settings.yield_segs is Array):
+		settings.yield_segs = []
 	return settings
 
 
@@ -365,6 +367,7 @@ static func signal_phases(net, nid: int) -> Array:
 		if not end_lanes(net, arm.seg, nid, true).is_empty():
 			arms.append(arm.seg)
 	var phases := []
+	var singletons := []
 	while not arms.is_empty():
 		var first: int = arms.pop_front()
 		var phase := [first]
@@ -378,7 +381,10 @@ static func signal_phases(net, nid: int) -> Array:
 		if partner != 0:
 			phase.append(partner)
 			arms.erase(partner)
-		phases.append(phase)
+			phases.append(phase)
+		else:
+			singletons.append(phase)
+	phases.append_array(singletons)
 	return phases
 
 
@@ -399,16 +405,52 @@ static func is_yield_arm(net, nid: int, in_seg: int) -> bool:
 	var rules := traffic_control(net, nid)
 	if rules.control != "yield" or in_seg not in net.nodes[nid].segments:
 		return false
-	if not rules.yield_segs.is_empty():
-		for sid in rules.yield_segs:
-			if (sid is int or sid is float) and sid == in_seg:
+	return _yields(net, nid, in_seg, rules.yield_segs)
+
+
+static func _yields(net, nid: int, in_seg: int, explicit_arms: Array) -> bool:
+	var valid_explicit := false
+	for sid in explicit_arms:
+		if (sid is int or sid is float) and int(sid) in net.nodes[nid].segments:
+			valid_explicit = true
+			if int(sid) == in_seg:
 				return true
+	if valid_explicit:
 		return false
 	var width: float = net.profile_of(in_seg).width()
+	var widest := width
+	var narrowest := width
 	for sid: int in net.nodes[nid].segments:
-		if net.profile_of(sid).width() > width:
-			return true
-	return false
+		var arm_width: float = net.profile_of(sid).width()
+		widest = maxf(widest, arm_width)
+		narrowest = minf(narrowest, arm_width)
+	if widest > narrowest + 0.01:
+		return widest > width + 0.01
+	var phases := signal_phases(net, nid)
+	return phases.size() >= 2 and in_seg not in phases[0] and not end_lanes(net, in_seg, nid, true).is_empty()
+
+
+static func cycle_yield_priority(net, nid: int) -> Array:
+	var phases := signal_phases(net, nid)
+	var yielding: Array[float] = []
+	if phases.size() < 2:
+		return yielding
+	var explicit_arms: Array = traffic_control(net, nid).yield_segs
+	var next := 0
+	for idx: int in phases.size():
+		var has_priority := true
+		for sid: int in phases[idx]:
+			if _yields(net, nid, sid, explicit_arms):
+				has_priority = false
+				break
+		if has_priority:
+			next = (idx + 1) % phases.size()
+			break
+	for idx: int in phases.size():
+		if idx != next:
+			for sid: int in phases[idx]:
+				yielding.append(float(sid))
+	return yielding
 
 
 static func speed_limit(net, sid: int) -> float:

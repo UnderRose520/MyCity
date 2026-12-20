@@ -2,6 +2,7 @@ extends "res://tests/road_check.gd"
 
 const Network = preload("res://road/core/network.gd")
 const Lanes = preload("res://road/core/lanes.gd")
+const LaneTool = preload("res://road/tools/lane_tool.gd")
 const Traffic = preload("res://road/sim/traffic.gd")
 const Batch = preload("res://road/view/batch.gd")
 const Mesher = preload("res://road/view/mesher.gd")
@@ -12,6 +13,7 @@ const Studio = preload("res://road/app/road_studio.tscn")
 func _cases() -> void:
 	_weighted()
 	_signals()
+	_priority()
 	_change_lane()
 	_loop()
 	await _studio()
@@ -54,6 +56,7 @@ func _signals() -> void:
 	var nid: int = net.segments[arms[0]].b
 	var phases := Lanes.signal_phases(net, nid)
 	check(phases.size() == 2 and phases.has([arms[2]]), "TM-03 opposing T arms share a phase")
+	var auto_marks := _marks(net, nid)
 	net.begin("long cycle")
 	net.set_node_override(nid, "traffic", {"control": "lights", "cycle": 80.0})
 	net.commit()
@@ -111,8 +114,11 @@ func _signals() -> void:
 	check(lead.seg == arms[0], "green releases queue")
 	sim.clear()
 	net.begin("yield")
-	net.set_node_override(nid, "traffic", {"control": "yield", "yield_segs": [float(arms[2])]})
+	net.set_node_override(nid, "traffic", {"control": "yield"})
 	net.commit()
+	check(arms[0] in phases[0] and arms[1] in phases[0], "TM-03 straight T pair leads phase order")
+	check(Lanes.is_yield_arm(net, nid, arms[2]) and not Lanes.is_yield_arm(net, nid, arms[0]) and not Lanes.is_yield_arm(net, nid, arms[1]), "equal-width T: stem alone yields")
+	check(_marks(net, nid) > auto_marks, "equal-width yield adds dashed stop bars")
 	check(sim.spawn_direct(arms[2], arms[0]) and sim.spawn_direct(arms[0], arms[1]), "yield pair")
 	var side := sim.agents[0]
 	var priority := sim.agents[1]
@@ -125,6 +131,50 @@ func _signals() -> void:
 	net.remove_segment(arms[0])
 	net.commit()
 	check(sim.agent_count() == 0 and sim.congestion_of(arms[0]) == 0.0, "deleted segment invalidates both routes")
+
+
+func _priority() -> void:
+	var net := Network.new()
+	var arms := _junction(net)
+	var nid: int = net.segments[arms[0]].b
+	net.begin("equal cross")
+	arms.append(net.add_straight(net.add_node(Vector3.BACK * 80.0), nid, &"road_medium"))
+	for sid: int in arms:
+		net.set_profile(sid, &"road_medium")
+	net.set_node_override(nid, "traffic", {"control": "yield", "cycle": 36.0})
+	net.commit()
+	var lane := LaneTool.new()
+	lane.setup(net, null, null)
+	lane.selected = nid
+	var phases := Lanes.signal_phases(net, nid)
+	check(phases.size() == 2 and phases[0].size() == 2 and phases[1].size() == 2, "equal cross has two opposing pairs")
+	var before := net.to_json()
+	for sid: int in arms:
+		check(Lanes.is_yield_arm(net, nid, sid) == (sid in phases[1]), "equal cross defaults to phase zero priority")
+	check(lane.cycle_priority(), "rotate priority")
+	var rules := Lanes.traffic_control(net, nid)
+	check(rules.cycle == 36.0 and rules.yield_segs.size() == 2 and rules.yield_segs[0] is float and rules.yield_segs[1] is float, "preserve cycle and store float IDs")
+	var saved := net.to_json()
+	var restored := Network.new()
+	check(restored.load_json(saved) == "" and restored.to_json() == saved, "rotated priority v1 byte-identical roundtrip")
+	for sid: int in arms:
+		check(Lanes.is_yield_arm(net, nid, sid) == (sid in phases[0]) and Lanes.is_yield_arm(restored, nid, sid) == (sid in phases[0]), "both pairs swap priority and persist")
+	check(net.undo() and net.to_json() == before and net.redo() and net.to_json() == saved, "rotate priority undo and redo")
+	check(lane.cycle_priority() and not Lanes.is_yield_arm(net, nid, phases[0][0]) and Lanes.is_yield_arm(net, nid, phases[1][0]), "priority wraps back to first pair")
+	net.begin("wider secondary pair")
+	net.set_node_override(nid, "traffic", {"control": "yield"})
+	for sid: int in phases[1]:
+		net.set_profile(sid, &"road_large")
+	net.commit()
+	for sid: int in arms:
+		check(Lanes.is_yield_arm(net, nid, sid) == (sid in phases[0]), "unequal width keeps wider road priority")
+	check(lane.cycle_priority() and Lanes.is_yield_arm(net, nid, phases[1][0]), "rotation starts from actual width priority")
+	net.begin("stale yield segs")
+	net.set_node_override(nid, "traffic", {"control": "yield", "yield_segs": [999999.0]})
+	net.commit()
+	check(Lanes.is_yield_arm(net, nid, phases[0][0]) and not Lanes.is_yield_arm(net, nid, phases[1][0]), "stale yield_segs falls back to width/phase priority")
+	lane.reset_lane_node()
+	check(lane.cycle_priority() and Lanes.traffic_control(net, nid).control == "yield", "direct priority command enters yield mode")
 
 
 func _change_lane() -> void:
@@ -213,8 +263,14 @@ func _studio() -> void:
 	check(not Lanes.find_route_weighted(net, arms[0], arms[1]).is_empty(), "TM-02 stale link falls back to auto")
 	check(net.undo() and net.to_json() == linked, "restore exit and manual link")
 	var buttons: Dictionary = app.toolbar.buttons
+	check(buttons.lane_priority.visible and buttons.lane_priority.disabled, "priority disabled in auto mode")
 	buttons.lane_control.pressed.emit()
+	check(not buttons.lane_priority.disabled, "priority enabled in yield mode")
+	buttons.lane_priority.pressed.emit()
+	check(not Lanes.is_yield_arm(net, nid, arms[2]) and Lanes.is_yield_arm(net, nid, arms[1]), "priority button rotates T priority")
+	check(net.undo() and Lanes.is_yield_arm(net, nid, arms[2]), "undo priority button")
 	buttons.lane_control.pressed.emit()
+	check(buttons.lane_priority.disabled, "priority disabled at lights")
 	check(Lanes.traffic_control(net, nid).control == "lights", "TM-03 context control")
 	lane.cycle_crosswalks()
 	var zebra := _marks(net, nid)
@@ -248,13 +304,25 @@ func _studio() -> void:
 			smallest = smallest.min(button.size)
 	check(smallest.x >= 48.0 and smallest.y >= 48.0, "48px targets " + str(smallest))
 	app.secondary_at(Vector2.ZERO)
-	check(lane.selected == 0 and lane.lane_dots.is_empty() and buttons.lane_control.disabled, "secondary clears selection")
+	check(lane.selected == 0 and lane.lane_dots.is_empty() and buttons.lane_control.disabled and buttons.lane_priority.disabled, "secondary clears selection")
 	app.set_traffic(true)
 	for frame: int in 100:
 		app._process(0.05)
 	check(app.traffic_view._cars.multimesh.visible_instance_count > 0 and app.traffic_view._lights.mesh != null, "studio multimesh and lights")
 	app.set_congestion_view(true)
 	check(app.traffic_view._heat.visible and app.traffic_view._heat.mesh != null, "studio congestion overlay")
+	net.begin("raised median")
+	net.set_profile(arms[0], &"road_large")
+	net.commit()
+	app.traffic_view.sync()
+	var vertices: PackedVector3Array = app.traffic_view._heat.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var found_median := false
+	var above_median := true
+	for point: Vector3 in vertices:
+		if point.x < -10.0:
+			found_median = true
+			above_median = above_median and point.y > 0.2
+	check(found_median and above_median, "heatmap clears raised median after profile change")
 	var key := InputEventKey.new()
 	key.keycode = KEY_T
 	app._key(key)

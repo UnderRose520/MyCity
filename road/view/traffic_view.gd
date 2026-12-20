@@ -126,10 +126,16 @@ func _heatmap() -> ArrayMesh:
 		var frames := Mesher._frames(net, sid, lut, start, end)
 		var centers: PackedVector3Array = frames[0]
 		var rights: PackedVector3Array = frames[1]
-		var width: float = minf(0.7, net.profile_of(sid).width() * 0.08)
+		var profile = net.profile_of(sid)
+		var width := minf(0.7, profile.width() * 0.08)
+		var surface := 0.0
+		for part: Dictionary in profile.parts:
+			if part.x0 < width and part.x1 > -width:
+				surface = maxf(surface, part.h)
+		var lift := Vector3.UP * (surface + 0.16)
 		for idx: int in range(1, centers.size()):
-			var first := centers[idx - 1] + Vector3.UP * 0.16
-			var last := centers[idx] + Vector3.UP * 0.16
+			var first := centers[idx - 1] + lift
+			var last := centers[idx] + lift
 			var side := rights[idx - 1] * width
 			var next := rights[idx] * width
 			batch.quad(first - side, first + side, last + next, last - next, color)

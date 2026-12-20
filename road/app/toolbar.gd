@@ -190,7 +190,7 @@ func _build() -> void:
 	var b_nr := _button(r, "node_reset", Text.t("重置"))
 	b_nr.pressed.connect(func(): node_action.emit("reset"))
 	_node_only = [b_no_d, node_offset_label, b_no_u, b_nc_d, node_corner_label, b_nc_u, b_na, b_nt, b_nf, b_nr]
-	var labels := {"control": "管制", "guides": "引导线", "crosswalks": "斑马线", "filler": "填充", "clear": "清连线", "reset": "重置"}
+	var labels := {"control": "管制", "priority": "优先", "guides": "引导线", "crosswalks": "斑马线", "filler": "填充", "clear": "清连线", "reset": "重置"}
 	for key: String in labels:
 		var lane_button := _button(r, "lane_" + key, Text.t(labels[key]), "", key == "guides")
 		lane_button.add_theme_font_size_override("font_size", 14)
@@ -320,6 +320,7 @@ func set_lane_status(has_node: bool, overrides: Dictionary) -> void:
 	buttons.lane_guides.set_pressed_no_signal(imt.get("guide_lines", false))
 	for ctrl: Button in _lane_only:
 		ctrl.disabled = not has_node
+	buttons.lane_priority.disabled = not has_node or control != "yield"
 
 
 func set_templates(items: Array, active_id: String) -> void:

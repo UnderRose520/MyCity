@@ -154,6 +154,19 @@ func cycle_control() -> bool:
 	return _cycle("traffic", "control", ["auto", "yield", "lights"])
 
 
+func cycle_priority() -> bool:
+	if not net.nodes.has(selected):
+		return false
+	var arms := Lanes.cycle_yield_priority(net, selected)
+	if arms.is_empty():
+		return false
+	var raw = net.nodes[selected].overrides.get("traffic", {})
+	var traffic: Dictionary = raw.duplicate(true) if raw is Dictionary else {}
+	traffic.control = "yield"
+	traffic.yield_segs = arms
+	return _apply({"traffic": traffic})
+
+
 func toggle_guides() -> bool:
 	return _cycle("imt", "guide_lines", [false, true])
 

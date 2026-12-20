@@ -291,6 +291,19 @@ func _lane_shots(prefix: String, narrow: bool) -> void:
 	app.traffic_view.sync()
 	check(sim.agent_count() >= 4 and app.traffic_view._lights.mesh != null, "SIM-02 live traffic and lights")
 	await shot(prefix + "_traffic_sim")
+	app.set_congestion_view(true)
+	var heat: MeshInstance3D = app.traffic_view._heat
+	check(heat.visible and heat.mesh != null and heat.mesh.get_surface_count() == 1, "SIM-02 heatmap mesh")
+	var colors: PackedColorArray = heat.mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
+	var varied := false
+	for color: Color in colors:
+		if not color.is_equal_approx(colors[0]):
+			varied = true
+			break
+	check(varied, "SIM-02 congestion colors vary between segments")
+	await shot(prefix + "_traffic_heatmap")
+	app.set_congestion_view(false)
+	check(not heat.visible and app.traffic.enabled, "SIM-02 hiding heat keeps traffic running")
 	app.set_traffic(false)
 	sim.clear()
 	for edit: int in 4:

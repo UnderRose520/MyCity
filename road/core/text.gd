@@ -9,6 +9,7 @@ const EN := {
 	"车流": "Traffic",
 	"拥堵": "Heat",
 	"管制": "Control",
+	"优先": "Priority",
 	"让行": "Yield",
 	"红绿灯": "Lights",
 	"引导线": "Guides",
