@@ -188,6 +188,13 @@ func set_tool_context(tool_name: String) -> void:
 		ctrl.visible = tool_name == "roundabout"
 
 
+func clear_group(group: String) -> void:
+	if not _groups.has(group):
+		return
+	for b in _groups[group].get_buttons():
+		b.set_pressed_no_signal(false)
+
+
 func select(id: String) -> void:
 	if not buttons.has(id):
 		return

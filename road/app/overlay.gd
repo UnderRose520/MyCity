@@ -1,5 +1,7 @@
 extends Control
-## 屏幕叠加：吸附标记、导向线、光标信息框。见 docs/road/04 §3.4。
+## 屏幕叠加：吸附标记、导向线（近平面裁切）、三维标高投影线、光标信息框。见 docs/road/04 §3.4。
+
+const Terrain = preload("res://road/core/terrain.gd")
 
 var cam: Camera3D
 var tool
@@ -31,11 +33,25 @@ func _draw() -> void:
 	var font := get_theme_default_font()
 	if tool != null and cam != null:
 		for g in tool.guides:
-			if cam.is_position_behind(g[0]) or cam.is_position_behind(g[1]):
-				continue
-			_dashed(cam.unproject_position(g[0]), cam.unproject_position(g[1]), Color(1, 1, 1, 0.85))
+			var seg := _project_segment(g[0], g[1])
+			if seg.size() == 2:
+				_dashed(seg[0], seg[1], Color(1, 1, 1, 0.85))
 		for m in tool.markers:
 			var p: Vector3 = m[0]
+			var gy := Terrain.height_at(p)
+			if absf(p.y - gy) > 0.5:
+				var gp := Vector3(p.x, gy, p.z)
+				var drop := _project_segment(p, gp)
+				if drop.size() == 2:
+					var dc := Color("6fd3ff") if p.y > gy else Color("58b4d1")
+					dc.a = 0.75
+					_dashed(drop[0], drop[1], dc)
+				if not cam.is_position_behind(gp):
+					var gs := cam.unproject_position(gp)
+					draw_arc(gs, 5.0, 0.0, TAU, 16, Color(0, 0, 0, 0.45), 3.0)
+					draw_arc(gs, 5.0, 0.0, TAU, 16, Color(0.55, 0.88, 1.0, 0.85), 1.5)
+					draw_line(gs - Vector2(7, 0), gs + Vector2(7, 0), Color(0.55, 0.88, 1.0, 0.7), 1.2)
+					draw_line(gs - Vector2(0, 7), gs + Vector2(0, 7), Color(0.55, 0.88, 1.0, 0.7), 1.2)
 			if cam.is_position_behind(p):
 				continue
 			var s := cam.unproject_position(p)
@@ -45,6 +61,8 @@ func _draw() -> void:
 					color = Color("ffe066")
 				"segment":
 					color = Color("9cff8f")
+				"equal":
+					color = Color("8ef0a8")
 				"placed":
 					color = Color("ffffff")
 			draw_arc(s, 9.0, 0.0, TAU, 24, Color(0, 0, 0, 0.5), 4.0)
@@ -69,6 +87,24 @@ func _draw() -> void:
 		var r := Rect2(Vector2(size.x * 0.5 - tw * 0.5 - 14, 48), Vector2(tw + 28, 34))
 		draw_rect(r, Color(0.08, 0.1, 0.12, 0.88))
 		draw_string(font, r.position + Vector2(14, 23), toast, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
+
+
+func _project_segment(a: Vector3, b: Vector3) -> Array:
+	var inv := cam.global_transform.affine_inverse()
+	var la := inv * a
+	var lb := inv * b
+	var z_near := -(cam.near + 0.1)
+	if la.z > z_near and lb.z > z_near:
+		return []
+	var wa := a
+	var wb := b
+	if la.z > z_near:
+		var t := (z_near - la.z) / (lb.z - la.z)
+		wa = a.lerp(b, t)
+	elif lb.z > z_near:
+		var t := (z_near - lb.z) / (la.z - lb.z)
+		wb = b.lerp(a, t)
+	return [cam.unproject_position(wa), cam.unproject_position(wb)]
 
 
 func _dashed(a: Vector2, b: Vector2, color: Color) -> void:

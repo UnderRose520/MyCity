@@ -71,10 +71,15 @@ func _test_e01_portal_piers() -> void:
 	net2.commit()
 	var verts_before: int = view._entities[Vector2i(0, um)][1].verts.size()
 	net2.begin("lower_later")
-	net2.add_straight(net2.add_node(Vector3(-80, 0, 0)), net2.add_node(Vector3(80, 0, 0)), &"highway")
+	var s_low2 := net2.add_straight(net2.add_node(Vector3(-80, 0, 0)), net2.add_node(Vector3(80, 0, 0)), &"highway")
 	net2.commit()
 	var verts_after: int = view._entities[Vector2i(0, um)][1].verts.size()
 	check(verts_after > verts_before, "E-01 adding lower road refreshes upper node into portal pier (%d -> %d)" % [verts_before, verts_after])
+	net2.begin("del_lower")
+	net2.remove_segment(s_low2)
+	net2.commit()
+	var verts_after_del: int = view._entities[Vector2i(0, um)][1].verts.size()
+	check(verts_after_del == verts_before, "E-01 deleting lower road restores upper standard pier (%d == %d)" % [verts_after_del, verts_before])
 	view.queue_free()
 
 
@@ -119,6 +124,21 @@ func _test_e02_elevation_modes() -> void:
 	var lit_portal := Batch.new()
 	Mesher.build_segment(net, s_ramp_down, lit_portal, mark)
 	check(lit_portal.verts.size() > 100, "E-02 sunken slope generates retaining wall & tunnel portal")
+	# 贴地匝道起点 (y=0) 不应误判为高架节点；12 m 终点应为高架节点
+	net.begin("ramp_elev_check")
+	var r0 := net.add_node(Vector3(0, 0, 240))
+	var r1 := net.add_node(Vector3(90, 12, 240))
+	net.add_straight(r0, r1, &"ramp", &"auto")
+	net.commit()
+	check(not Mesher.node_elevated(net, r0), "ground-level ramp start (y=0) is not elevated node")
+	check(Mesher.node_elevated(net, r1), "12m ramp top is elevated node")
+	# 验证下沉坡道在洞门处顶板连续：在 -5.2 m 交点附近应存在顶板顶点覆盖
+	var has_portal_roof := false
+	for v in lit_portal.verts:
+		if v.x > 33.0 and v.x < 40.0 and v.y > 0.5 and v.y < 1.8:
+			has_portal_roof = true
+			break
+	check(has_portal_roof, "E-02 tunnel roof meets portal without gap")
 	check(net.check().is_empty(), "E-02 invariants")
 
 
@@ -178,6 +198,27 @@ func _test_e05_parallel() -> void:
 	p3.end = Anchor.free_at(Vector3(90, 0, 200))
 	check(Planner.build(net, p3), "E-05 double-deck stacked parallel builds " + str(p3.errors))
 	check(near(net.nodes[p3.companion_end_node].pos.y, 12.0, 0.01), "E-05 upper deck at 12 m")
+	# 平行路自碰撞/净空不足校验：双层净空不足 (dy=3.0 < CLEARANCE) 应被拒绝
+	var p_bad := Plan.new()
+	p_bad.profile = &"highway"
+	p_bad.parallel = true
+	p_bad.parallel_gap = 0.0
+	p_bad.parallel_dy = 3.0
+	p_bad.start = Anchor.free_at(Vector3(0, 0, 260))
+	p_bad.end = Anchor.free_at(Vector3(90, 0, 260))
+	check(not Planner.build(net, p_bad) and (p_bad.errors.has("clearance") or p_bad.errors.has("overlap")),
+		"E-05 parallel validates self-clearance/overlap: " + str(p_bad.errors))
+	# 紧邻左转急弯使左侧伴随曲线落入内侧急弯并侵入主路，应被拒绝
+	var p_tight := Plan.new()
+	p_tight.profile = &"highway"
+	p_tight.mode = Plan.Mode.CURVE
+	p_tight.parallel = true
+	p_tight.parallel_gap = 0.0
+	p_tight.start = Anchor.free_at(Vector3(0, 0, 320))
+	p_tight.elbow = Vector3(22, 0, 320)
+	p_tight.has_elbow = true
+	p_tight.end = Anchor.free_at(Vector3(22, 0, 298))
+	check(not Planner.build(net, p_tight), "E-05 tight inner curve parallel rejected: " + str(p_tight.errors))
 	check(net.check().is_empty(), "E-05 invariants")
 
 
@@ -237,3 +278,19 @@ func _test_e06_roundabout() -> void:
 	# 一次撤销完整恢复原十字路口
 	check(net.undo(), "E-06 undo roundabout conversion")
 	check(net.to_json() == before_json, "E-06 single undo restores exact 4-way cross")
+
+	# 两条引道重合交角应报错太短，不得生成重复 360° 环
+	var dup_net := Network.new()
+	dup_net.begin("coincident_arms")
+	var dc := dup_net.add_node(Vector3(0, 0, 0))
+	var da := dup_net.add_node(Vector3(100, 0, 0))
+	var db := dup_net.add_node(Vector3(100, 0, 0.01))
+	dup_net.add_straight(dc, da, &"road_small")
+	dup_net.add_straight(dc, db, &"road_small")
+	dup_net.commit()
+	var dup_s := Roundabout.Spec.new()
+	dup_s.target_node = dc
+	dup_s.radius = 36.0
+	dup_s.profile = &"oneway_small"
+	var dup_p := Roundabout.build(dup_net, dup_s)
+	check(not dup_p.ok and dup_p.errors.has("too_short"), "E-06 coincident arm angle rejected with too_short: " + str(dup_p.errors))

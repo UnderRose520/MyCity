@@ -251,5 +251,22 @@ func _cases() -> void:
 	app.secondary_at(Vector2.ZERO)
 	app._on_option("parallel", false)
 
+	# 7. 高架曲线第二步：等长圆弧吸附 + 切线导向框 + 标高三维投影线
+	app.set_tool("road")
+	app.set_profile(&"highway")
+	app.set_mode(1)
+	app.tools.road.elevation = 12.0
+	app._sync_ui()
+	cam(Vector3(210, 6, -150), 260, -28, 42)
+	app.snapper.snapping = true
+	app.click_at(cam3.unproject_position(Vector3(120, 12, -190)))
+	app.click_at(cam3.unproject_position(Vector3(200, 12, -190)))
+	app.pointer_at(cam3.unproject_position(Vector3(201, 12, -112)))
+	await shot(prefix + "_curve_elev_guide")
+	app.secondary_at(Vector2.ZERO)
+	app.secondary_at(Vector2.ZERO)
+	app.tools.road.elevation = 0.0
+	app.set_mode(0)
+
 	print("render shots: ", shots)
 	print("view chunks ", app.view.chunk_count(), " entities ", app.view.entity_count(), " last rebuild ms ", app.view.stats.last_ms)

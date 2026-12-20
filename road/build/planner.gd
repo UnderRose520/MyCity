@@ -83,7 +83,7 @@ static func _find_segment_at(net, pos: Vector3, hint: int) -> int:
 
 ## 在路段上 pos 处取得节点：靠近端点直接用端点；靠近“中间节点”时把它滑到 pos，
 ## 避免切出放不下路口的短段；否则拆分。new_hw 为接入道路的半宽。见 03 §4。
-static func _node_on_segment(net, sid: int, pos: Vector3, new_hw := 8.0) -> int:
+static func _node_on_segment(net, sid: int, pos: Vector3, new_hw := 8.0, rebalance := true) -> int:
 	var l = net.lut(sid)
 	var c: Vector3 = l.closest(pos)
 	var s = net.segments[sid]
@@ -101,7 +101,7 @@ static func _node_on_segment(net, sid: int, pos: Vector3, new_hw := 8.0) -> int:
 	var m: int = net.split_segment(sid, c.x)
 	# 若拆分后的某侧短于 60 m 且远端为自动切分的中间节点，重新平分该侧与相邻段，
 	# 使小角度高速分合流始终有足够导流空间。见 03 §4。
-	if net.nodes.has(m):
+	if rebalance and net.nodes.has(m):
 		for child_sid in net.nodes[m].segments.duplicate():
 			_rebalance_middle(net, m, child_sid)
 	return m
@@ -208,6 +208,7 @@ static func apply(net, plan: Plan) -> void:
 	plan.warnings = []
 	plan.new_segments = PackedInt32Array()
 	plan.new_nodes = PackedInt32Array()
+	plan.companion_segments = PackedInt32Array()
 	plan.max_grade = 0.0
 	plan.start_angle = -1.0
 	plan.ok = false
@@ -256,8 +257,11 @@ static func apply(net, plan: Plan) -> void:
 	plan.end_dir = Bezier.flat_tangent(plan.p0, plan.p1, plan.p2, plan.p3, 1.0)
 	plan.companion_end_node = 0
 	plan.companion_end_dir = Vector3.ZERO
+	var comp_start := plan.new_segments.size()
 	if plan.parallel:
 		_add_parallel(net, plan, prof, first_id)
+	for ci in range(comp_start, plan.new_segments.size()):
+		plan.companion_segments.append(plan.new_segments[ci])
 	if not plan.new_segments.is_empty():
 		var first_seg := plan.new_segments[0]
 		var d0: Vector3 = net.end_dir(first_seg, a)
@@ -271,7 +275,7 @@ static func apply(net, plan: Plan) -> void:
 
 ## 平行伴随道路（E-05）：生成偏移三次曲线并一起拆分、分段与校验。
 static func _add_parallel(net, plan: Plan, prof, first_id: int) -> void:
-	var lateral: float = 0.0 if (absf(plan.parallel_dy) >= Tuning.CLEARANCE and plan.parallel_gap <= 0.0) else -(prof.width() + plan.parallel_gap)
+	var lateral: float = 0.0 if (absf(plan.parallel_dy) > 0.01 and plan.parallel_gap <= 0.0) else -(prof.width() + plan.parallel_gap)
 	var rev: bool = plan.parallel_reverse and prof.oneway
 	var off := Parallel.offset_curve(plan.p0, plan.p1, plan.p2, plan.p3, lateral, plan.parallel_dy, rev)
 	if not off.ok:
@@ -379,10 +383,15 @@ static func _crossings(net, plan: Plan, whole: Lut, a: int, b: int, first_id: in
 		var sid := _find_segment_at(net, h[2], h[1])
 		if sid == 0:
 			continue
-		var node := _node_on_segment(net, sid, h[2], hw)
+		var node := _node_on_segment(net, sid, h[2], hw, false)
 		if node == a or node == b:
 			continue
 		if not out.is_empty() and out[-1][1] == node:
 			continue
 		out.append([h[0], node])
+	for item in out:
+		var m: int = item[1]
+		if net.nodes.has(m):
+			for child_sid in net.nodes[m].segments.duplicate():
+				_rebalance_middle(net, m, child_sid)
 	return out

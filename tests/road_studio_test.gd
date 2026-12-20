@@ -70,10 +70,17 @@ func _cases() -> void:
 	app.secondary_at(Vector2.ZERO)
 	app.snapper.snapping = false
 
-	# CS-011 曲线
+	# CS-011 曲线：第一步只画切线导向不画直路幽灵，第二步才出弯道幽灵并支持等长圆弧吸附
 	app.set_mode(1)
 	click(Vector3(160, 0, 0))
+	app.pointer_at(scr(Vector3(240, 0, 0)))
+	check(app.tools.road.plan == null and app.view._ghost.mesh == null, "CS-011 curve step 1 shows guide only, no straight ghost")
+	check(not app.tools.road.guides.is_empty(), "CS-011 curve step 1 emits tangent guide")
 	click(Vector3(240, 0, 0))
+	app.snapper.snapping = true
+	app.pointer_at(scr(Vector3(241.0, 0, 78.5)))
+	check(app.tools.road.hover.hint == "equal", "CS-011 curve step 2 equal-arc snap")
+	app.snapper.snapping = false
 	click(Vector3(240, 0, 80))
 	var curve_end: PackedInt32Array = net.nodes_near(Vector3(240, 0, 80), 0.5)
 	check(curve_end.size() == 1, "curve built")
@@ -236,17 +243,20 @@ func _cases() -> void:
 	app.secondary_at(Vector2.ZERO)
 	app._on_option("parallel", false)
 	app.set_tool("roundabout")
+	check(app.tools.roundabout.profile == &"oneway_small", "E-06 roundabout defaults to oneway_small")
+	check(app.toolbar.buttons["profile_oneway_small"].button_pressed, "E-06 toolbar highlights roundabout profile")
 	var r0: float = app.tools.roundabout.radius
 	app._key(_key_event(KEY_BRACKETRIGHT))
 	check(app.tools.roundabout.radius > r0, "E-06 ] increases roundabout radius")
-	app.set_profile(&"oneway_small")
 	var before_rb: int = net.segments.size()
 	app.click_at(scr(Vector3(-220, 0, -100)))
 	check(net.segments.size() >= before_rb + 4, "E-06 studio roundabout tool places ring")
+	app._key(_key_event(KEY_ESCAPE))
+	check(app.current_name == "" and not app.toolbar.buttons["tool_roundabout"].button_pressed, "ESC clears tool and button highlight")
 	app.set_elev_mode(&"tunnel")
-	check(app._ground.material_override == app._mat_ground_under, "E-02 tunnel mode switches to underground view")
+	check(app._ground.material_override == app._mat_ground_under and app.snapper.underground, "E-02 tunnel mode switches to underground view + snapper")
 	app.set_elev_mode(&"auto")
-	check(app._ground.material_override == app._mat_ground, "E-02 auto surface restores normal ground")
+	check(app._ground.material_override == app._mat_ground and not app.snapper.underground, "E-02 auto surface restores normal ground + snapper")
 
 	check(net.check().is_empty(), "final invariants")
 	check(app.view.entity_count() == net.nodes.size() + net.segments.size(), "view entities match network")

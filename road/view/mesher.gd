@@ -47,10 +47,19 @@ static func segment_elevated(net, sid: int) -> bool:
 
 
 static func node_elevated(net, nid: int) -> bool:
-	for sid in net.nodes[nid].segments:
-		if segment_elevated(net, sid):
-			return true
-	return false
+	var segs: PackedInt32Array = net.nodes[nid].segments
+	if segs.is_empty():
+		return false
+	if node_height(net, nid) >= Tuning.ELEVATED_MIN:
+		for sid in segs:
+			if segment_elevated(net, sid):
+				return true
+		return false
+	for sid in segs:
+		var m: StringName = net.segments[sid].mode
+		if m != &"elevated" and m != &"bridge":
+			return false
+	return true
 
 
 ## 高架形态的部件：没有护栏的资源在两侧外缘加护栏。见 05 §3。
@@ -180,15 +189,36 @@ static func _outer_side(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Arr
 		var ga := Terrain.height_at(a)
 		var gb := Terrain.height_at(b)
 		if rmode == &"slope" and (a.y < ga - 0.1 or b.y < gb - 0.1):
-			# 下沉坡道：埋深未到隧道顶板前画混凝土护壁，进入隧道管廊后停止。见 03 §3.1。
-			if a.y <= ga + PORTAL_DEPTH and b.y <= gb + PORTAL_DEPTH:
+			# 下沉坡道：埋深未到隧道顶板前画混凝土护壁，精确在 PORTAL_DEPTH 截断进入隧道管廊。见 03 §3.1。
+			var ha := a.y - ga
+			var hb := b.y - gb
+			if ha <= PORTAL_DEPTH and hb <= PORTAL_DEPTH:
 				continue
-			var ta := maxf(h, ga - a.y + 0.4)
-			var tb := maxf(h, gb - b.y + 0.4)
-			lit.quad(a + UP * ta, b + UP * ta, b, a, Mat.CONCRETE, -rs[i] * face)
-			var cap_out := rs[i] * (face * 0.5)
-			var cap_out_b := rs[i + 1] * (face * 0.5)
-			lit.quad(a + UP * ta, b + UP * ta, b + cap_out_b + UP * ta, a + cap_out + UP * ta, Mat.DECK_SIDE, UP)
+			var pa := a
+			var pb := b
+			var ra := rs[i]
+			var rb := rs[i + 1]
+			var g_a := ga
+			var g_b := gb
+			if (ha <= PORTAL_DEPTH) != (hb <= PORTAL_DEPTH):
+				var w := (PORTAL_DEPTH - ha) / (hb - ha)
+				var mid := a.lerp(b, w)
+				var r_mid := ra.lerp(rb, w).normalized()
+				var g_mid := Terrain.height_at(mid)
+				if ha <= PORTAL_DEPTH:
+					pa = mid
+					ra = r_mid
+					g_a = g_mid
+				else:
+					pb = mid
+					rb = r_mid
+					g_b = g_mid
+			var ta := maxf(h, g_a - pa.y + 0.4)
+			var tb := maxf(h, g_b - pb.y + 0.4)
+			lit.quad(pa + UP * ta, pb + UP * ta, pb, pa, Mat.CONCRETE, -ra * face)
+			var cap_out := ra * (face * 0.5)
+			var cap_out_b := rb * (face * 0.5)
+			lit.quad(pa + UP * ta, pb + UP * ta, pb + cap_out_b + UP * ta, pa + cap_out + UP * ta, Mat.DECK_SIDE, UP)
 			continue
 		var ba := -thickness if elevated else minf(0.0, ga - a.y)
 		var bb := -thickness if elevated else minf(0.0, gb - b.y)
@@ -228,20 +258,24 @@ static func _bridge_arches(lit: Batch, cs: PackedVector3Array, rs: PackedVector3
 
 
 # 隧道管廊：两侧墙体与拱顶（地下段可视化）。见 03 §3.1（E-02）。
-static func _tunnel_shell(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Array, x_left: float, x_right: float, i0: int, i1: int) -> void:
+static func _tunnel_shell_seg(lit: Batch, c0: Vector3, r0: Vector3, c1: Vector3, r1: Vector3, x_left: float, x_right: float) -> void:
 	const WALL_H := 5.2
 	const ROOF_H := 6.4
+	var cl := c0 + r0 * x_left
+	var cr := c0 + r0 * x_right
+	var nl := c1 + r1 * x_left
+	var nr := c1 + r1 * x_right
+	var cm := (cl + cr) * 0.5
+	var nm := (nl + nr) * 0.5
+	lit.quad(cl + UP * WALL_H, nl + UP * WALL_H, nl, cl, Mat.TUNNEL_WALL, -r0)
+	lit.quad(cr + UP * WALL_H, nr + UP * WALL_H, nr, cr, Mat.TUNNEL_WALL, r0)
+	lit.quad(cl + UP * WALL_H, nl + UP * WALL_H, nm + UP * ROOF_H, cm + UP * ROOF_H, Mat.TUNNEL_WALL, UP)
+	lit.quad(cm + UP * ROOF_H, nm + UP * ROOF_H, nr + UP * WALL_H, cr + UP * WALL_H, Mat.TUNNEL_WALL, UP)
+
+
+static func _tunnel_shell(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Array, x_left: float, x_right: float, i0: int, i1: int) -> void:
 	for i in range(i0, i1):
-		var cl := cs[i] + rs[i] * x_left
-		var cr := cs[i] + rs[i] * x_right
-		var nl := cs[i + 1] + rs[i + 1] * x_left
-		var nr := cs[i + 1] + rs[i + 1] * x_right
-		var cm := (cl + cr) * 0.5
-		var nm := (nl + nr) * 0.5
-		lit.quad(cl + UP * WALL_H, nl + UP * WALL_H, nl, cl, Mat.TUNNEL_WALL, -rs[i])
-		lit.quad(cr + UP * WALL_H, nr + UP * WALL_H, nr, cr, Mat.TUNNEL_WALL, rs[i])
-		lit.quad(cl + UP * WALL_H, nl + UP * WALL_H, nm + UP * ROOF_H, cm + UP * ROOF_H, Mat.TUNNEL_WALL, UP)
-		lit.quad(cm + UP * ROOF_H, nm + UP * ROOF_H, nr + UP * WALL_H, cr + UP * WALL_H, Mat.TUNNEL_WALL, UP)
+		_tunnel_shell_seg(lit, cs[i], rs[i], cs[i + 1], rs[i + 1], x_left, x_right)
 
 
 # 隧道洞门：在地面与地下交界处竖立混凝土洞门框与暗色洞口。
@@ -264,18 +298,23 @@ static func _tunnel_portal(lit: Batch, pos: Vector3, dir: Vector3, x_left: float
 	lit.box(Vector3(center.x, beam_y + beam_h * 0.5, center.z), r * (width * 0.5 + 1.4), UP * (beam_h * 0.5), f * 0.9, Mat.DECK_SIDE)
 
 
-# 下沉坡道中自动在埋深穿过 PORTAL_DEPTH 处切换为隧道并立洞门。
+# 下沉坡道中自动在埋深穿过 PORTAL_DEPTH 处无缝切换为隧道并立洞门（无顶板缺口）。
 static func _slope_portals(lit: Batch, cs: PackedVector3Array, rs: PackedVector3Array, x_left: float, x_right: float) -> void:
 	for i in cs.size() - 1:
 		var ha := cs[i].y - Terrain.height_at(cs[i])
 		var hb := cs[i + 1].y - Terrain.height_at(cs[i + 1])
 		if ha <= PORTAL_DEPTH and hb <= PORTAL_DEPTH:
-			_tunnel_shell(lit, cs, rs, x_left, x_right, i, i + 1)
+			_tunnel_shell_seg(lit, cs[i], rs[i], cs[i + 1], rs[i + 1], x_left, x_right)
 		elif (ha <= PORTAL_DEPTH) != (hb <= PORTAL_DEPTH):
 			var w := (PORTAL_DEPTH - ha) / (hb - ha)
 			var p := cs[i].lerp(cs[i + 1], w)
+			var rp := rs[i].lerp(rs[i + 1], w).normalized()
 			var dir := cs[i + 1] - cs[i]
 			_tunnel_portal(lit, p, dir, x_left, x_right)
+			if ha <= PORTAL_DEPTH:
+				_tunnel_shell_seg(lit, cs[i], rs[i], p, rp, x_left, x_right)
+			else:
+				_tunnel_shell_seg(lit, p, rp, cs[i + 1], rs[i + 1], x_left, x_right)
 
 
 # 标线：同向车道白虚线，对向双黄实线，外缘白实线。复用路面采样帧。见 03 §3.1。
@@ -577,11 +616,13 @@ static func _fork_markings(mark: Batch, net, sh) -> void:
 			left_conns.append(c)
 		elif bseg == right_s:
 			right_conns.append(c)
-	# 左支/右支各自内部相邻车道的分界虚线
+	# 左支/右支各自内部相邻车道的分界虚线（共享同一进/出车道的合并/分叉不画坍缩线）
 	for group in [left_conns, right_conns]:
 		for i in group.size() - 1:
 			var a = group[i]
 			var b = group[i + 1]
+			if (a.in_seg == b.in_seg and a.in_lane == b.in_lane) or (a.out_seg == b.out_seg and a.out_lane == b.out_lane):
+				continue
 			var pts := _bezier_pts((a.p0 + b.p0) * 0.5, (a.p1 + b.p1) * 0.5, (a.p2 + b.p2) * 0.5, (a.p3 + b.p3) * 0.5)
 			_mark_poly(mark, pts, w, Mat.WHITE, true)
 	# 3. V 形导流区（左支最右道右侧边界 与 右支最左道左侧边界 之间的楔形区）
@@ -663,10 +704,18 @@ static func _transition_markings(mark: Batch, net, sh) -> void:
 		for i in group.size() - 1:
 			var a = group[i]
 			var b = group[i + 1]
+			if (a.in_seg == b.in_seg and a.in_lane == b.in_lane) or (a.out_seg == b.out_seg and a.out_lane == b.out_lane):
+				continue
 			var pts := _bezier_pts((a.p0 + b.p0) * 0.5, (a.p1 + b.p1) * 0.5, (a.p2 + b.p2) * 0.5, (a.p3 + b.p3) * 0.5)
 			_mark_poly(mark, pts, w, Mat.WHITE, true)
-	# 双向道路在过渡节点画对向双黄线
-	if by_dir.size() == 2:
+	# 双向无中央绿化分隔带时在过渡节点画对向双黄线
+	var has_median := false
+	for e in sh.ends:
+		for part in net.profile_of(e.seg).parts:
+			if part.kind == "median":
+				has_median = true
+				break
+	if by_dir.size() == 2 and not has_median:
 		var keys := by_dir.keys()
 		var c0 = by_dir[keys[0]][0]
 		var c1 = by_dir[keys[1]][0]
@@ -694,6 +743,14 @@ static func column_blocked(net, pos: Vector3, deck_bottom: float, skip_segs: Dic
 	return false
 
 
+static func _cols_blocked(net, base: Vector3, r: Vector3, width: float, deck_bottom: float, skip_segs: Dictionary, col_r: float) -> bool:
+	var cols: Array = [0.0] if width <= 20.0 else [-width * 0.27, width * 0.27]
+	for x in cols:
+		if column_blocked(net, base + r * float(x), deck_bottom, skip_segs, col_r):
+			return true
+	return false
+
+
 ## 规划墩位：无遮挡用标准墩，撞到下层路面时向两侧扩跨生成门式墩。返回 {kind, offsets, cap_min, cap_max}。
 static func plan_pillar(net, top: Vector3, dir: Vector3, width: float, thickness: float, skip_segs: Dictionary = {}) -> Dictionary:
 	var ground := Terrain.height_at(top)
@@ -704,12 +761,7 @@ static func plan_pillar(net, top: Vector3, dir: Vector3, width: float, thickness
 	f = f.normalized() if f.length_squared() > 1e-8 else Vector3.FORWARD
 	var r := Bezier.right_of(f)
 	var defaults := [0.0] if width <= 20.0 else [-width * 0.27, width * 0.27]
-	var blocked := false
-	for x in defaults:
-		if column_blocked(net, top + r * float(x), deck_bottom, skip_segs, 0.9):
-			blocked = true
-			break
-	if not blocked:
+	if not _cols_blocked(net, top, r, width, deck_bottom, skip_segs, 0.9):
 		var half := maxf(1.5, width * 0.5 - 0.6)
 		return {"kind": "standard", "offsets": defaults, "cap_min": -half, "cap_max": half, "cap_h": 1.0, "col_r": 0.9}
 	# 门式墩：沿横轴向左右两侧扫描避开所有下层路面的最近落柱点。见 03 §3.3。
@@ -732,18 +784,18 @@ static func plan_pillar(net, top: Vector3, dir: Vector3, width: float, thickness
 		var cmin := minf(-width * 0.5 + 0.6, left_x - 1.1)
 		var cmax := maxf(width * 0.5 - 0.6, right_x + 1.1)
 		return {"kind": "portal", "axis": "lateral", "offsets": [left_x, right_x], "cap_min": cmin, "cap_max": cmax, "cap_h": 1.4, "col_r": 1.05}
-	# 正交跨线（下层路沿横轴 r 延伸导致横跨无落脚点）：沿纵轴 f 跨过下层路，在下层两侧各立一墩。见 03 §3.3。
+	# 正交跨线（下层路沿横轴 r 延伸导致横跨无落脚点）：沿纵轴 f 跨过下层路，在下层两侧各立一墩（同步检查双柱位）。见 03 §3.3。
 	var back_z := INF
 	var z_scan := -3.0
 	while z_scan >= -max_span:
-		if not column_blocked(net, top + f * z_scan, deck_bottom, skip_segs, 1.0):
+		if not _cols_blocked(net, top + f * z_scan, r, width, deck_bottom, skip_segs, 1.0):
 			back_z = z_scan
 			break
 		z_scan -= 1.5
 	var fwd_z := -INF
 	z_scan = 3.0
 	while z_scan <= max_span:
-		if not column_blocked(net, top + f * z_scan, deck_bottom, skip_segs, 1.0):
+		if not _cols_blocked(net, top + f * z_scan, r, width, deck_bottom, skip_segs, 1.0):
 			fwd_z = z_scan
 			break
 		z_scan += 1.5
@@ -753,7 +805,7 @@ static func plan_pillar(net, top: Vector3, dir: Vector3, width: float, thickness
 	return {"kind": "blocked", "offsets": []}
 
 
-static func _pillar(lit: Batch, net, top: Vector3, dir: Vector3, width: float, thickness: float, skip_segs: Dictionary) -> bool:
+static func _pillar(lit: Batch, net, top: Vector3, dir: Vector3, width: float, thickness: float, skip_segs: Dictionary, lut = null, at_s := -1.0) -> bool:
 	var p := plan_pillar(net, top, dir, width, thickness, skip_segs)
 	if p.kind == "none" or p.kind == "blocked":
 		return false
@@ -771,20 +823,35 @@ static func _pillar(lit: Batch, net, top: Vector3, dir: Vector3, width: float, t
 	var col_r: float = p.col_r
 	var col_h := col_top - ground
 	if p.get("axis", "lateral") == "longitudinal":
-		# 正交门式跨距：在下层路面两侧各放一根带盖梁的标准桥墩（上层桥体跨过下层）
+		# 正交门式跨距：在下层路面两侧按实际曲线与纵坡放带盖梁的标准桥墩
+		var placed := false
 		for dz in p.offsets:
-			var base: Vector3 = top + f * float(dz)
+			var fdz := float(dz)
+			var base: Vector3 = top + f * fdz
+			var bf := f
+			var br := r
+			if lut != null and at_s >= 0.0:
+				var ns := at_s + fdz
+				if ns < 2.0 or ns > lut.length - 2.0:
+					continue
+				base = lut.at(ns)
+				bf = lut.tangent(ns)
+				br = Bezier.right_of(bf)
+				if _cols_blocked(net, base, br, width, base.y - thickness, skip_segs, col_r):
+					continue
+			var db_here := base.y - thickness
 			var g_here := Terrain.height_at(base)
-			var h_here := col_top - g_here
+			var h_here := db_here - cap_h - g_here
 			if h_here < 0.4:
 				continue
-			lit.box(Vector3(base.x, deck_bottom - cap_h * 0.5, base.z),
-				r * ((cmax - cmin) * 0.5), UP * (cap_h * 0.5), f * col_r, Mat.CONCRETE)
-			var cols := [0.0] if width <= 20.0 else [-width * 0.27, width * 0.27]
+			lit.box(Vector3(base.x, db_here - cap_h * 0.5, base.z),
+				br * ((cmax - cmin) * 0.5), UP * (cap_h * 0.5), bf * col_r, Mat.CONCRETE)
+			var cols: Array = [0.0] if width <= 20.0 else [-width * 0.27, width * 0.27]
 			for x in cols:
-				var c: Vector3 = base + r * float(x)
-				lit.box(Vector3(c.x, g_here + h_here * 0.5, c.z), r * col_r, UP * (h_here * 0.5), f * col_r, Mat.CONCRETE)
-		return true
+				var c: Vector3 = base + br * float(x)
+				lit.box(Vector3(c.x, g_here + h_here * 0.5, c.z), br * col_r, UP * (h_here * 0.5), bf * col_r, Mat.CONCRETE)
+			placed = true
+		return placed
 	var cap_center := top + r * ((cmin + cmax) * 0.5)
 	lit.box(Vector3(cap_center.x, deck_bottom - cap_h * 0.5, cap_center.z),
 		r * ((cmax - cmin) * 0.5), UP * (cap_h * 0.5), f * col_r, Mat.CONCRETE)
@@ -812,5 +879,5 @@ static func _segment_pillars(lit: Batch, net, sid: int, rmode: StringName) -> vo
 			var pos: Vector3 = lut.at(s)
 			if pos.y - Terrain.height_at(pos) < Tuning.PILLAR_MIN:
 				break
-			if _pillar(lit, net, pos, lut.tangent(s), prof.width(), thickness, skip):
+			if _pillar(lit, net, pos, lut.tangent(s), prof.width(), thickness, skip, lut, s):
 				break

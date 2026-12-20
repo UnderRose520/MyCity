@@ -81,5 +81,62 @@ func _cases() -> void:
 	check(h7.hint == "" and absf(h7.pos.z - 1.2) < 0.2, "CS-026 snapping off ignores guides")
 	var h8: Anchor = probe.call(Vector3(81.0, 0, 0.5), 0.0, null, Vector3.ZERO, true)
 	check(h8.kind == Anchor.Kind.NODE and h8.node == b, "CS-026 snapping off keeps node snap")
+	snap.snapping = true
+
+	# 空地首条路（无 Shift）自动世界正交 90° + 8 m 长度吸附
+	var blank_start := Anchor.free_at(Vector3(-200, 0, -200))
+	var h_blank: Anchor = probe.call(Vector3(-135.0, 0, -198.5), 0.0, blank_start, Vector3.ZERO, true)
+	check(h_blank.hint == "length", "blank-map 90 deg + 8m snap hint=" + h_blank.hint)
+	check(vnear(h_blank.pos, Vector3(-136.0, 0, -200.0), 0.1), "blank-map snapped to world axis + 64m: " + str(h_blank.pos))
+
+	# 曲线第二步：以折点为枢轴 90° + 等长圆弧吸附
+	var elbow := Anchor.free_at(Vector3(-120, 0, -200))
+	var leg1_dir := Vector3.RIGHT
+	var scr_eq: Vector2 = rig.cam.unproject_position(Vector3(-118.5, 0, -122.0))
+	var r_eq: Array = rig.ray(scr_eq)
+	var h_eq: Anchor = snap.snap(r_eq[0], r_eq[1], scr_eq, 0.0, elbow, leg1_dir, true, 80.0)
+	check(h_eq.hint == "equal", "curve step 2 equal-leg snap hint=" + h_eq.hint)
+	check(vnear(h_eq.pos, Vector3(-120.0, 0, -120.0), 0.1), "curve step 2 equal-leg pos=" + str(h_eq.pos))
+
+	# 多层拾取：地表视图不误选地下隧道、地下视图优先隧道、高架跨线不被底层拉偏、多层叠放优先近相机上层
+	net.begin("layers")
+	var tun_a := net.add_node(Vector3(0, -12, 0))
+	var tun_b := net.add_node(Vector3(80, -12, 0))
+	var s_tun := net.add_straight(tun_a, tun_b, &"highway")
+	var ov_a := net.add_node(Vector3(40, 12, -60))
+	var ov_b := net.add_node(Vector3(40, 12, 60))
+	var s_ov := net.add_straight(ov_a, ov_b, &"highway")
+	net.commit()
+	# 地表视图点隧道正上方空地（(40,0,-12) -> 只落地面附近，选不到隧道）
+	var scr_surf: Vector2 = rig.cam.unproject_position(Vector3(40, 0, 0))
+	var r_surf: Array = rig.ray(scr_surf)
+	snap.underground = false
+	var hit_surf := snap.pick(r_surf[0], r_surf[1], scr_surf, {}, 0.0)
+	check(hit_surf.x == 1 and hit_surf.y != s_tun, "surface view ignores underground tunnel")
+	# 地下视图优先隧道
+	snap.underground = true
+	var scr_tun: Vector2 = rig.cam.unproject_position(Vector3(40, -12, 0))
+	var r_tun: Array = rig.ray(scr_tun)
+	var hit_tun := snap.pick(r_tun[0], r_tun[1], scr_tun, {}, -12.0)
+	check(hit_tun.x == 1 and hit_tun.y == s_tun, "underground view prefers tunnel")
+	snap.underground = false
+	# 12 m 高架跨过 0 m 道路中段时不拉回地面
+	var h_over: Anchor = probe.call(Vector3(20, 12, 0), 12.0, null, Vector3.ZERO, true)
+	check(h_over.kind == Anchor.Kind.FREE and near(h_over.pos.y, 12.0, 0.1), "12m overpass does not snap down to 0m road")
+	# 拆除/无标高偏好时，叠放处优先离相机更近的上层高架
+	var scr_cross: Vector2 = rig.cam.unproject_position(Vector3(40, 12, 0))
+	var r_cross: Array = rig.ray(scr_cross)
+	var hit_top := snap.pick(r_cross[0], r_cross[1], scr_cross)
+	check(hit_top.x == 1 and hit_top.y == s_ov, "stacked pick prefers upper overpass closer to camera")
+
+	# 相机后方顶点不产生幽灵命中
+	rig.focus = Vector3(40, 0, 0)
+	rig.distance = 30.0
+	rig.pitch = deg_to_rad(25.0)
+	rig.apply()
+	var far_corner := Vector2(10.0, 10.0)
+	var r_behind: Array = rig.ray(far_corner)
+	var hit_behind := snap.pick(r_behind[0], r_behind[1], far_corner)
+	check(hit_behind.x == -1, "segment starting behind camera produces no phantom screen hit")
 
 	rig.queue_free()

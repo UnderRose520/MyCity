@@ -193,8 +193,12 @@ func _sync_ui() -> void:
 	if toolbar == null:
 		return
 	toolbar.set_tool_context(current_name)
-	toolbar.select("tool_" + current_name)
-	toolbar.select("profile_" + String(tools.road.profile))
+	if current_name == "":
+		toolbar.clear_group("tool")
+	else:
+		toolbar.select("tool_" + current_name)
+	var active_prof: StringName = tools.roundabout.profile if current_name == "roundabout" else tools.road.profile
+	toolbar.select("profile_" + String(active_prof))
 	toolbar.select(["mode_straight", "mode_curve", "mode_free"][tools.road.mode])
 	var active_elev: float = tools.roundabout.elevation if current_name == "roundabout" else tools.road.elevation
 	toolbar.set_elevation(active_elev)
@@ -203,6 +207,12 @@ func _sync_ui() -> void:
 	toolbar.buttons.opt_anarchy.set_pressed_no_signal(tools.road.anarchy)
 	toolbar.buttons.opt_snap.set_pressed_no_signal(snapper.snapping)
 	toolbar.buttons.opt_parallel.set_pressed_no_signal(tools.road.parallel)
+	var gap_idx := Tuning.PARALLEL_GAPS.find(tools.road.parallel_gap)
+	if gap_idx >= 0:
+		toolbar.buttons.opt_gap.select(gap_idx)
+	var step_idx := Tuning.ELEVATION_STEPS.find(tools.road.step)
+	if step_idx >= 0:
+		toolbar.buttons.elev_step.select(step_idx)
 	var em_idx := NetSegment.MODES.find(tools.road.elev_mode)
 	if em_idx >= 0:
 		toolbar.buttons.elev_mode.select(em_idx)
@@ -210,9 +220,11 @@ func _sync_ui() -> void:
 
 
 func _update_underground(elev: float) -> void:
+	var under: bool = _underground_forced or elev < -0.01 or tools.road.elev_mode == &"tunnel"
+	if snapper != null:
+		snapper.underground = under
 	if _ground == null:
 		return
-	var under: bool = _underground_forced or elev < -0.01 or tools.road.elev_mode == &"tunnel"
 	_ground.material_override = _mat_ground_under if under else _mat_ground
 
 
@@ -231,9 +243,11 @@ func set_tool(name: String) -> void:
 
 
 func set_profile(id: StringName) -> void:
-	tools.road.profile = id
-	tools.roundabout.profile = id
-	tools.upgrade.profile = id
+	if current_name == "roundabout":
+		tools.roundabout.profile = id
+	else:
+		tools.road.profile = id
+		tools.upgrade.profile = id
 	if current_name == "bulldoze" or current_name == "":
 		set_tool("road")
 	elif current != null:
@@ -350,11 +364,20 @@ func load_quick() -> bool:
 
 func _on_history() -> void:
 	var road = tools.road
-	if not road.points.is_empty():
-		var s = road.points[0]
-		if s.kind == s.Kind.NODE and not net.nodes.has(s.node):
-			road.points = []
-			road.start_dir = Vector3.ZERO
+	if road._building:
+		_sync_ui()
+		return
+	for i in road.points.size():
+		var pt = road.points[i]
+		var stale: bool = (pt.kind == pt.Kind.NODE and not net.nodes.has(pt.node)) or (pt.kind == pt.Kind.SEGMENT and not net.segments.has(pt.seg))
+		if stale:
+			road.points = road.points.slice(0, i)
+			if i == 0:
+				road.start_dir = Vector3.ZERO
+				road.companion_start = null
+			break
+	if road.companion_start != null and road.companion_start.kind == road.companion_start.Kind.NODE and not net.nodes.has(road.companion_start.node):
+		road.companion_start = null
 	if current != null:
 		current.refresh()
 	_sync_ui()
@@ -406,6 +429,21 @@ func secondary_at(screen: Vector2) -> void:
 		var r := _ray(screen)
 		current.secondary(r[0], r[1], screen)
 	overlay.queue_redraw()
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and not event.pressed:
+		if event.button_index == MOUSE_BUTTON_MIDDLE and _orbit:
+			_orbit = false
+		elif event.button_index == MOUSE_BUTTON_LEFT and (_mouse_down or _pan):
+			if toolbar != null and is_instance_valid(toolbar) and toolbar.blocking_rect().has_point(event.position):
+				_pan = false
+				if _mouse_down:
+					_mouse_down = false
+					if current != null:
+						current.cancel_press()
+					_sync_ui()
+					overlay.queue_redraw()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -463,8 +501,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				rig.rotate_by(-event.relative.x * 0.006)
 				rig.tilt_by(event.relative.y * 0.004)
+			return
 		elif _pan:
 			rig.pan_pixels(event.relative)
+			return
 		pointer_at(event.position, _mouse_down)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -495,6 +535,7 @@ func _key(event: InputEventKey) -> void:
 			if current_name == "road" and not tools.road.points.is_empty():
 				tools.road.points = []
 				tools.road.start_dir = Vector3.ZERO
+				tools.road.companion_start = null
 				tools.road.refresh()
 			else:
 				set_tool("")

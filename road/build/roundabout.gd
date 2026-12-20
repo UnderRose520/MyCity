@@ -133,8 +133,11 @@ static func apply(net, spec: Spec, plan: Plan) -> void:
 			var nxt: Dictionary = arms[(i + 1) % m]
 			ring_entries.append({"angle": cur.angle, "arm": cur})
 			var gap := fposmod(cur.angle - nxt.angle, TAU)
-			if gap < 1e-4:
+			if m == 1:
 				gap = TAU
+			elif gap < 1e-4:
+				plan.add_error("too_short")
+				return
 			var arc_len := gap * r
 			if arc_len < prof.min_length:
 				plan.add_error("too_short")
@@ -156,8 +159,12 @@ static func apply(net, spec: Spec, plan: Plan) -> void:
 			var arm: Dictionary = entry.arm
 			var sub: Array = arm.sub
 			var arm_prof = Catalog.get_profile(arm.profile)
-			var pts_dir: Array = sub if arm.from_start else [sub[3], sub[2], sub[1], sub[0]]
+			var pts_dir: Array = sub.duplicate() if arm.from_start else [sub[3], sub[2], sub[1], sub[0]]
+			var dy_p: float = p.y - pts_dir[0].y
 			pts_dir[0] = p
+			if absf(dy_p) > 1e-4:
+				pts_dir[1] = Vector3(pts_dir[1].x, pts_dir[1].y + dy_p * (2.0 / 3.0), pts_dir[1].z)
+				pts_dir[2] = Vector3(pts_dir[2].x, pts_dir[2].y + dy_p * (1.0 / 3.0), pts_dir[2].z)
 			# 若吸收中间节点后单段超过最大长度，按弧长等分接回
 			var sl := Lut.new(pts_dir[0], pts_dir[1], pts_dir[2], pts_dir[3], 2.0)
 			var pieces := maxi(1, ceili(sl.length / arm_prof.max_segment_length - 1e-6))

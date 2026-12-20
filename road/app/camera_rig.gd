@@ -93,7 +93,7 @@ func _process(delta: float) -> void:
 		var speed := distance * 1.2 * delta
 		var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
 		var right := Vector3(cos(yaw), 0.0, -sin(yaw))
-		focus += (right * move.x + fwd * -move.y).normalized() * speed * move.length()
+		focus += (right * move.x + fwd * -move.y).normalized() * speed
 		changed = true
 	if Input.is_physical_key_pressed(KEY_Q):
 		yaw += 1.6 * delta

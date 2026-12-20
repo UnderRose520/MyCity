@@ -89,12 +89,28 @@ static func check_upgrade(net, sid: int, profile: StringName, anarchy := false) 
 
 
 ## 路面重叠：先按路段包围盒一次筛选候选，再用 3 点横断面与候选包围盒过滤。
-## 共享节点的路口裁切范围内不计。见 03 §5。
+## 共享节点的路口裁切范围内不计；平行路模式下主路与伴随路之间也互相校验。见 03 §5。
 static func _overlap(net, plan, _first_id: int) -> void:
-	var skip := {}
+	if plan.companion_segments.is_empty():
+		var skip := {}
+		for sid in plan.new_segments:
+			skip[sid] = true
+		var err := _overlap_for(net, plan.new_segments, skip)
+		if err != "":
+			plan.add_error(err)
+		return
+	var comp_set := {}
+	for sid in plan.companion_segments:
+		comp_set[sid] = true
+	var all_new := {}
+	var primary := PackedInt32Array()
 	for sid in plan.new_segments:
-		skip[sid] = true
-	var err := _overlap_for(net, plan.new_segments, skip)
+		all_new[sid] = true
+		if not comp_set.has(sid):
+			primary.append(sid)
+	var err := _overlap_for(net, primary, all_new)
+	if err == "":
+		err = _overlap_for(net, plan.companion_segments, comp_set)
 	if err != "":
 		plan.add_error(err)
 

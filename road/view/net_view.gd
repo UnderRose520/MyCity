@@ -9,6 +9,7 @@ const Mat = preload("res://road/view/materials.gd")
 var net
 ## 实体缓存：key 为 Vector2i(类型, id)，类型 0 = 节点，1 = 路段。值为 [chunk: Vector2i, lit: Batch, mark: Batch]。
 var _entities: Dictionary = {}
+var _seg_boxes: Dictionary = {}   # sid -> Rect2（用于删除下层道路后刷新上层桥墩）
 var _chunks: Dictionary = {}      # Vector2i -> {keys: Dictionary, mesh: MeshInstance3D}
 var _ghost := MeshInstance3D.new()
 var _highlight := MeshInstance3D.new()
@@ -37,6 +38,7 @@ func rebuild_all() -> void:
 		_chunks[key].mesh.queue_free()
 	_chunks.clear()
 	_entities.clear()
+	_seg_boxes.clear()
 	_on_changed(PackedInt32Array(net.nodes.keys()), PackedInt32Array(net.segments.keys()))
 
 
@@ -54,14 +56,23 @@ func _on_changed(dn: PackedInt32Array, ds: PackedInt32Array) -> void:
 	var check_piers: bool = ds.size() < 64 and not net.segments.is_empty()
 	for sid in ds:
 		extra_s[sid] = true
-		if check_piers and net.segments.has(sid):
-			var box: Rect2 = net.lut(sid).aabb().grow(Tuning.PORTAL_MAX_HALF)
-			for on in net.nodes_in(box):
-				if Mesher.node_height(net, on) >= Tuning.PILLAR_MIN:
-					extra_n[on] = true
-			for os in net.segments_in(box):
-				if os != sid and Mesher.segment_elevated(net, os):
-					extra_s[os] = true
+		if check_piers:
+			var has_box := false
+			var raw_box := Rect2()
+			if net.segments.has(sid):
+				raw_box = net.lut(sid).aabb()
+				has_box = true
+			elif _seg_boxes.has(sid):
+				raw_box = _seg_boxes[sid]
+				has_box = true
+			if has_box:
+				var box: Rect2 = raw_box.grow(Tuning.PORTAL_MAX_HALF)
+				for on in net.nodes_in(box):
+					if Mesher.node_height(net, on) >= Tuning.PILLAR_MIN:
+						extra_n[on] = true
+				for os in net.segments_in(box):
+					if os != sid and Mesher.segment_elevated(net, os):
+						extra_s[os] = true
 	for nid in extra_n:
 		_update_entity(Vector2i(0, nid), dirty)
 	for sid in extra_s:
@@ -81,6 +92,8 @@ func _update_entity(key: Vector2i, dirty: Dictionary) -> void:
 		_entities.erase(key)
 	var exists: bool = net.nodes.has(key.y) if key.x == 0 else net.segments.has(key.y)
 	if not exists:
+		if key.x == 1:
+			_seg_boxes.erase(key.y)
 		return
 	var lit := Batch.new()
 	var mark := Batch.new()
@@ -90,7 +103,9 @@ func _update_entity(key: Vector2i, dirty: Dictionary) -> void:
 		center = net.nodes[key.y].pos
 	else:
 		Mesher.build_segment(net, key.y, lit, mark)
-		center = net.lut(key.y).at_t(0.5)
+		var lut = net.lut(key.y)
+		_seg_boxes[key.y] = lut.aabb()
+		center = lut.at_t(0.5)
 	var chunk := _chunk_of(center)
 	_entities[key] = [chunk, lit, mark]
 	if not _chunks.has(chunk):

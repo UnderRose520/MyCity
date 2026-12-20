@@ -25,6 +25,7 @@ var parallel_dy := 0.0
 var companion_start: Anchor
 var companion_end_node := 0
 var companion_end_dir := Vector3.ZERO
+var companion_segments := PackedInt32Array()
 
 ## ---- 结果
 var p0 := Vector3.ZERO

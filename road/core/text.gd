@@ -61,6 +61,8 @@ const EN := {
 	"吸附道路": "Snapped to road",
 	"角度吸附": "Angle snap",
 	"长度吸附": "Length snap",
+	"等长圆弧": "Equal arc",
+	"点选折点 · 再点终点": "Pick elbow, then end",
 	"导向线": "Guide line",
 	"导向线交点": "Guide intersection",
 	"已是": "Already",

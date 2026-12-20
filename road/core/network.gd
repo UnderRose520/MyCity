@@ -67,8 +67,10 @@ func commit() -> bool:
 	if change.is_empty():
 		return false
 	_past.push_back(change)
-	while _past.size() > Tuning.HISTORY_LIMIT:
+	while _past.size() > Tuning.HISTORY_LIMIT and _group_start != 0:
 		_past.pop_front()
+		if _group_start > 0:
+			_group_start -= 1
 	_future.clear()
 	_emit(change)
 	history_changed.emit()
@@ -117,7 +119,11 @@ func end_group(label: String) -> void:
 		return
 	var start := _group_start
 	_group_start = -1
+	if start >= _past.size():
+		return
 	if _past.size() - start < 2:
+		while _past.size() > Tuning.HISTORY_LIMIT:
+			_past.pop_front()
 		return
 	var merged := {"label": label, "n": {}, "s": {}, "next": [_past[start].next[0], _past[-1].next[1]]}
 	for i in range(start, _past.size()):
@@ -128,8 +134,22 @@ func end_group(label: String) -> void:
 					merged[key][id][1] = c[key][id][1]
 				else:
 					merged[key][id] = [c[key][id][0], c[key][id][1]]
+	for key in ["n", "s"]:
+		var d: Dictionary = merged[key]
+		for id in d.keys():
+			var pair: Array = d[id]
+			if pair[0] == null and pair[1] == null:
+				d.erase(id)
+			elif pair[0] != null and pair[1] != null and pair[0].to_data() == pair[1].to_data():
+				if key == "s" or pair[0].segments == pair[1].segments:
+					d.erase(id)
 	_past.resize(start)
-	_past.push_back(merged)
+	if not merged.n.is_empty() or not merged.s.is_empty():
+		_past.push_back(merged)
+	else:
+		next_id = merged.next[0]
+	while _past.size() > Tuning.HISTORY_LIMIT:
+		_past.pop_front()
 	history_changed.emit()
 
 
@@ -144,6 +164,7 @@ func undo_label() -> String:
 func undo() -> bool:
 	if not can_undo():
 		return false
+	_group_start = -1
 	var change: Dictionary = _past.pop_back()
 	_restore(change, 0)
 	next_id = change.next[0]
@@ -156,6 +177,7 @@ func undo() -> bool:
 func redo() -> bool:
 	if not can_redo():
 		return false
+	_group_start = -1
 	var change: Dictionary = _future.pop_back()
 	_restore(change, 1)
 	next_id = change.next[1]
@@ -757,3 +779,4 @@ func _reset_caches() -> void:
 		_grid_dirty_n[id] = true
 	_past.clear()
 	_future.clear()
+	_group_start = -1
