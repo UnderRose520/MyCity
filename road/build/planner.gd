@@ -46,9 +46,24 @@ static func shape_curve(plan: Plan, a: Vector3, b: Vector3) -> void:
 	var hb := -span / 3.0
 	var flat := Vector3(span.x, 0.0, span.z)
 	var chord := flat.length()
-	if plan.mode == Plan.Mode.CURVE and plan.has_elbow:
-		ha = (plan.elbow - a) * (2.0 / 3.0)
-		hb = (plan.elbow - b) * (2.0 / 3.0)
+	if plan.mode == Plan.Mode.COMPLEX:
+		ha = plan.elbow - a
+		hb = plan.exit_handle - b
+	elif plan.mode == Plan.Mode.ARC:
+		var length := 4.0 / 3.0 * tan(plan.sweep / 4.0) * plan.radius
+		ha = Vector3(plan.center.z - a.z, 0, a.x - plan.center.x).normalized() * length
+		hb = Vector3(b.z - plan.center.z, 0, plan.center.x - b.x).normalized() * length
+	elif plan.mode == Plan.Mode.CURVE and plan.has_elbow:
+		ha = plan.elbow - a
+		hb = plan.elbow - b
+		ha.y = 0.0
+		hb.y = 0.0
+		var longer := maxf(ha.length(), hb.length())
+		var balance := smoothstep(0.5, 1.0, minf(ha.length(), hb.length()) / longer) if longer > 0 else 0.0
+		var half_cos := cos(Bezier.signed_angle(ha, -hb) * 0.5)
+		var factor := lerpf(2.0 / 3.0, 4.0 / 3.0 * half_cos / (1.0 + half_cos), balance)
+		ha *= factor
+		hb *= factor
 	elif plan.mode == Plan.Mode.FREEFORM and plan.start_dir.length_squared() > 1e-8 and chord > 0.01:
 		var d0 := Vector3(plan.start_dir.x, 0.0, plan.start_dir.z).normalized()
 		var alpha := Bezier.signed_angle(d0, flat / chord)
@@ -202,6 +217,65 @@ static func _resolve(net, anchor: Anchor, new_hw: float) -> int:
 	return net.add_node(anchor.pos)
 
 
+static func _long_arc(net, plan: Plan) -> void:
+	var first_id: int = net.next_id
+	var parts := ceili(absf(plan.sweep) / (PI * 0.5) - 0.00001)
+	var offset := plan.start.pos - plan.center
+	var previous := plan.start
+	var companion := plan.companion_start
+	for index in range(1, parts + 1):
+		var piece := Plan.new()
+		piece.profile = plan.profile
+		piece.elev_mode = plan.elev_mode
+		piece.mode = Plan.Mode.ARC
+		piece.anarchy = plan.anarchy
+		piece.parallel = plan.parallel
+		piece.parallel_gap = plan.parallel_gap
+		piece.parallel_reverse = plan.parallel_reverse
+		piece.parallel_dy = plan.parallel_dy
+		piece.companion_start = companion
+		piece.center = plan.center
+		piece.radius = plan.radius
+		piece.sweep = plan.sweep / parts
+		piece.start = previous
+		piece.end = plan.end
+		if index < parts:
+			var seam := plan.center + offset.rotated(Vector3.DOWN, piece.sweep * index)
+			seam.y = lerpf(plan.start.pos.y, plan.end.pos.y, float(index) / parts)
+			piece.end = Anchor.free_at(seam)
+		apply(net, piece)
+		for code in piece.errors + piece.warnings:
+			plan.add_error(code)
+		if piece.end_node == 0:
+			return
+		if index == 1:
+			plan.start_angle = piece.start_angle
+			plan.p0 = piece.p0
+			plan.p1 = piece.p1
+		plan.p2 = piece.p2
+		plan.p3 = piece.p3
+		plan.length += piece.length
+		plan.grade = piece.grade
+		plan.new_segments.append_array(piece.new_segments)
+		plan.new_nodes.append_array(piece.new_nodes)
+		plan.companion_segments.append_array(piece.companion_segments)
+		plan.end_dir = piece.end_dir
+		plan.end_node = piece.end_node
+		plan.companion_end_node = piece.companion_end_node
+		plan.companion_end_dir = piece.companion_end_dir
+		previous = Anchor.new()
+		previous.kind = Anchor.Kind.NODE
+		previous.node = piece.end_node
+		previous.pos = piece.p3
+		if piece.companion_end_node != 0:
+			companion = Anchor.new()
+			companion.kind = Anchor.Kind.NODE
+			companion.node = piece.companion_end_node
+			companion.pos = net.nodes[companion.node].pos
+	Validator.validate(net, plan, first_id)
+	plan.ok = plan.errors.is_empty()
+
+
 ## 在已开启的事务中执行方案并校验。
 static func apply(net, plan: Plan) -> void:
 	plan.errors = []
@@ -210,6 +284,9 @@ static func apply(net, plan: Plan) -> void:
 	plan.new_nodes = PackedInt32Array()
 	plan.companion_segments = PackedInt32Array()
 	plan.max_grade = 0.0
+	plan.length = 0.0
+	plan.end_node = 0
+	plan.grade = 0.0
 	plan.start_angle = -1.0
 	plan.ok = false
 	var prof = Catalog.get_profile(plan.profile)
@@ -218,6 +295,9 @@ static func apply(net, plan: Plan) -> void:
 		return
 	if plan.start.same_place(plan.end):
 		plan.add_error("same_point")
+		return
+	if plan.mode == Plan.Mode.ARC and absf(plan.sweep) > PI * 0.5 + 0.00002:
+		_long_arc(net, plan)
 		return
 	for anchor in [plan.start, plan.end]:
 		if anchor.kind == Anchor.Kind.FREE:
@@ -236,8 +316,30 @@ static func apply(net, plan: Plan) -> void:
 		plan.add_error("same_point")
 		return
 	shape_curve(plan, net.nodes[a].pos, net.nodes[b].pos)
+	if plan.mode == Plan.Mode.ARC:
+		var offset := plan.p0 - plan.center
+		var expected := Vector2(offset.x, offset.z).normalized().rotated(plan.sweep) * plan.radius
+		if absf(Vector2(offset.x, offset.z).length() - plan.radius) > 0.001 or expected.distance_to(Vector2(plan.p3.x - plan.center.x, plan.p3.z - plan.center.z)) > 0.001:
+			plan.add_error("arc_target")
+			return
+		for tip in [a, b]:
+			if net.nodes[tip].segments.size() == 1:
+				var handle := plan.p1 - plan.p0 if tip == a else plan.p2 - plan.p3
+				handle.y = 0
+				if handle.normalized().dot(net.end_dir(net.nodes[tip].segments[0], tip)) > -0.999999:
+					plan.add_error("arc_tangent")
+	if plan.mode == Plan.Mode.COMPLEX and (Vector2(plan.p1.x - plan.p0.x, plan.p1.z - plan.p0.z).is_zero_approx() or Vector2(plan.p2.x - plan.p3.x, plan.p2.z - plan.p3.z).is_zero_approx()):
+		plan.add_error("zero_arm")
+		return
 	var whole := Lut.new(plan.p0, plan.p1, plan.p2, plan.p3, 1.0)
 	plan.length = whole.length
+	if not is_equal_approx(plan.p0.y, plan.p3.y):
+		var run := 0.0
+		for index in range(1, whole.pts.size()):
+			var delta := whole.pts[index] - whole.pts[index - 1]
+			run += Vector2(delta.x, delta.z).length()
+		if run > 0.0:
+			plan.grade = (plan.p3.y - plan.p0.y) / run
 	var cuts := []
 	if not plan.anarchy:
 		cuts = _crossings(net, plan, whole, a, b, first_id)

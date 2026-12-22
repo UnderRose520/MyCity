@@ -10,6 +10,7 @@ const Tuning = preload("res://road/core/tuning.gd")
 var net
 var cam: Camera3D
 var snapping := true
+var options := {"geometry": true, "angle": true, "length": true, "guides": true, "grid": false}
 ## 精细角度（Shift）：15° 一档
 var fine := false
 ## 当前是否处于地下视图（与地表透明度同步）
@@ -112,7 +113,11 @@ func pick(origin: Vector3, dir: Vector3, mouse: Vector2, out: Dictionary = {}, p
 			bn_match = ematch
 			bn_cam = cam_d
 			bn_norm = norm
-	if best_node != 0:
+	if best_node != 0 and has_pref and bn_match:
+		var surface := _other_carriageway(best_node, box, origin, dir, mouse, out)
+		if surface.x != -1:
+			return surface
+	if best_node != 0 and (not has_pref or bn_tier == 0):
 		out.pos = net.nodes[best_node].pos
 		return Vector2i(0, best_node)
 	var best_seg := 0
@@ -141,6 +146,10 @@ func pick(origin: Vector3, dir: Vector3, mouse: Vector2, out: Dictionary = {}, p
 			var d := q.distance_to(mouse)
 			var span := prev.distance_to(cur)
 			var w := prev.distance_to(q) / span if span > 1e-6 else 0.0
+			if cam.projection == Camera3D.PROJECTION_PERSPECTIVE:
+				var depth_start := -cam.to_local(pts[i - 1]).z
+				var depth_end := -cam.to_local(pts[i]).z
+				w = w * depth_start / lerpf(depth_end, depth_start, w)
 			var at_p: Vector3 = pts[i - 1].lerp(pts[i], w)
 			prev = cur
 			var under := _is_under(at_p)
@@ -167,6 +176,9 @@ func pick(origin: Vector3, dir: Vector3, mouse: Vector2, out: Dictionary = {}, p
 				bs_cam = cam_d
 				bs_norm = norm
 				best_t = lerpf(lut.ts[i - 1], lut.ts[i], w)
+	if best_node != 0 and bs_tier >= bn_tier:
+		out.pos = net.nodes[best_node].pos
+		return Vector2i(0, best_node)
 	if best_seg != 0:
 		out.t = best_t
 		out.pos = net.lut(best_seg).at_t(best_t)
@@ -174,11 +186,46 @@ func pick(origin: Vector3, dir: Vector3, mouse: Vector2, out: Dictionary = {}, p
 	return Vector2i(-1, 0)
 
 
+func _other_carriageway(node_id: int, box: Rect2, origin: Vector3, dir: Vector3, mouse: Vector2, out: Dictionary) -> Vector2i:
+	var node = net.nodes[node_id]
+	var cursor = _plane_hit(origin, dir, node.pos.y)
+	if cursor == null:
+		return Vector2i(-1, 0)
+	for sid in node.segments:
+		if net.lut(sid).closest(cursor).y <= net.profile_of(sid).half_width():
+			return Vector2i(-1, 0)
+	var nearest := INF
+	var result := Vector2i(-1, 0)
+	for sid in net.segments_in(box):
+		var lut = net.lut(sid)
+		var hit: Vector3 = lut.closest(cursor)
+		if hit.y >= nearest or hit.y > net.profile_of(sid).half_width():
+			continue
+		var point: Vector3 = lut.at_t(hit.x)
+		if absf(point.y - node.pos.y) >= Tuning.SAME_LEVEL_DY or (not underground and _is_under(point)):
+			continue
+		nearest = hit.y
+		result = Vector2i(1, sid)
+		out.t = hit.x
+		out.pos = point
+	if result.x == 1:
+		var segment = net.segments[result.y]
+		var radius := Tuning.SNAP_SCREEN_PX
+		for endpoint in [segment.a, segment.b]:
+			var pos: Vector3 = net.nodes[endpoint].pos
+			var distance := _screen(pos).distance_to(mouse)
+			if distance <= radius and absf(pos.y - node.pos.y) < Tuning.SAME_LEVEL_DY:
+				radius = distance
+				result = Vector2i(0, endpoint)
+				out.pos = pos
+	return result
+
+
 ## 吸附。elevation 为放置标高（离地）；start 为已放的起点或曲线折点（可为 null）；
 ## straight 时启用 8 m 长度吸附；equal_len > 0 时启用等长圆弧边吸附（曲线第二步）。
-func snap(origin: Vector3, dir: Vector3, mouse: Vector2, elevation: float, start: Anchor, start_dir: Vector3, straight: bool, equal_len := 0.0) -> Anchor:
+func snap(origin: Vector3, dir: Vector3, mouse: Vector2, elevation: float, start: Anchor, start_dir: Vector3, straight: bool, equal_len := 0.0, return_start: Anchor = null) -> Anchor:
 	var info := {}
-	var hit := pick(origin, dir, mouse, info, elevation)
+	var hit := pick(origin, dir, mouse, info, elevation) if options.geometry else Vector2i(-1, 0)
 	if hit.x == 0:
 		var a := Anchor.new()
 		a.kind = Anchor.Kind.NODE
@@ -206,12 +253,21 @@ func snap(origin: Vector3, dir: Vector3, mouse: Vector2, elevation: float, start
 	p.y = Terrain.height_at(p) + elevation
 	var a := Anchor.free_at(p)
 	if snapping:
-		_free_snaps(a, start, start_dir, straight, equal_len)
+		if a.same_place(return_start):
+			return a
+		_free_snaps(a, start, start_dir, straight, equal_len, return_start)
 	return a
 
 
-func _free_snaps(a: Anchor, start: Anchor, start_dir: Vector3, straight: bool, equal_len := 0.0) -> void:
+func _free_snaps(a: Anchor, start: Anchor, start_dir: Vector3, straight: bool, equal_len := 0.0, return_start: Anchor = null) -> void:
 	var p := a.pos
+	if options.grid:
+		p.x = snappedf(p.x, Tuning.SNAP_LENGTH_UNIT)
+		p.z = snappedf(p.z, Tuning.SNAP_LENGTH_UNIT)
+		a.hint = "grid"
+		a.pos = p
+		if a.same_place(return_start):
+			return
 	var angled := false
 	var ray_o := Vector3.ZERO
 	var ray_d := Vector3.ZERO
@@ -229,7 +285,7 @@ func _free_snaps(a: Anchor, start: Anchor, start_dir: Vector3, straight: bool, e
 		if length > 1.0:
 			var step := deg_to_rad(15.0 if fine else 90.0)
 			var best := deg_to_rad(Tuning.SNAP_ANGLE_TOL_DEG)
-			for base in bases:
+			for base in bases if options.angle else []:
 				var rel := Bezier.signed_angle(base, v)
 				var snapped := roundf(rel / step) * step
 				if absf(rel - snapped) < best:
@@ -237,19 +293,25 @@ func _free_snaps(a: Anchor, start: Anchor, start_dir: Vector3, straight: bool, e
 					var d2 := Vector2(base.x, base.z).rotated(snapped)
 					ray_d = Vector3(d2.x, 0.0, d2.y).normalized()
 					angled = true
-			if angled:
+			if angled or (options.length and straight):
+				if not angled:
+					ray_d = v.normalized()
 				ray_o = Vector3(start.pos.x, p.y, start.pos.z)
 				var along := v.dot(ray_d)
-				if equal_len >= Tuning.SNAP_LENGTH_UNIT and absf(along - equal_len) <= Tuning.SNAP_GUIDE:
+				if options.length and equal_len >= Tuning.SNAP_LENGTH_UNIT and absf(along - equal_len) <= Tuning.SNAP_GUIDE:
 					along = equal_len
 					a.hint = "equal"
-				elif straight and along >= Tuning.SNAP_LENGTH_UNIT:
+				elif options.length and straight and along >= Tuning.SNAP_LENGTH_UNIT:
 					along = roundf(along / Tuning.SNAP_LENGTH_UNIT) * Tuning.SNAP_LENGTH_UNIT
 					a.hint = "length"
-				else:
+				elif angled:
 					a.hint = "angle"
 				p = ray_o + ray_d * along
-				a.guides.append([ray_o, ray_o + ray_d * maxf(along, 1.0) * 1.5])
+				if angled:
+					a.guides.append([ray_o, ray_o + ray_d * maxf(along, 1.0) * 1.5])
+	if not options.guides:
+		a.pos = p
+		return
 	# 导向线：附近端头与路口节点的延长线与垂线（CS-022），忽略隐形中间节点
 	var lines := []
 	for nid in net.nodes_near(p, Tuning.GUIDE_RANGE):

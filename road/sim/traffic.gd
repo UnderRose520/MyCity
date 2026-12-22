@@ -103,7 +103,7 @@ func _changed(_nodes, _segments) -> void:
 		_sources = starts
 		_sinks = ends
 	for car: Agent in agents.duplicate():
-		if not _valid_route(car):
+		if not _valid_route(car) and not _reroute(car):
 			agents.erase(car)
 			continue
 		_set_lane(car)
@@ -115,6 +115,17 @@ func _changed(_nodes, _segments) -> void:
 				continue
 			_set_curve(car, edge)
 	_queues.clear()
+
+
+func _reroute(car: Agent) -> bool:
+	if car.in_node != 0 or not net.segments.has(car.seg) or car.lat_from >= net.profile_of(car.seg).lanes.size():
+		return false
+	var route := Lanes.find_route_weighted(net, car.seg, car.route[-1].x, car.direction, true, car.lane)
+	if route.is_empty():
+		return false
+	car.route = route
+	car.step_idx = 0
+	return true
 
 
 func _valid_route(car: Agent) -> bool:
@@ -285,19 +296,18 @@ func _blocked(car: Agent, dest: Vector2i) -> bool:
 	if not Lanes.is_green(net, car.target, car.seg, sim_time):
 		return true
 	var yielding := Lanes.is_yield_arm(net, car.target, car.seg)
-	if yielding and _priority.has(car.target):
-		return true
+	var mine := _edge(car.target, car.route[car.step_idx], dest)
+	if yielding:
+		for priority: Lanes.Conn in _priority.get(car.target, []):
+			if mine == null or _paths_conflict(mine, priority):
+				return true
 	for crossing: Agent in _occupied.get(car.target, []):
 		var edge := crossing.conn
-		if yielding and not Lanes.is_yield_arm(net, car.target, edge.in_seg):
-			return true
 		if (edge.in_seg == car.seg and edge.in_lane == car.lane) or (edge.out_seg == dest.x and edge.out_lane == dest.y):
-			if crossing.conn_t < 0.45:
+			if crossing.conn_t < 0.45 or (yielding and not Lanes.is_yield_arm(net, car.target, edge.in_seg)):
 				return true
-		else:
-			var mine := _edge(car.target, car.route[car.step_idx], dest)
-			if mine == null or _paths_conflict(mine, edge):
-				return true
+		elif mine == null or _paths_conflict(mine, edge):
+			return true
 	for other: Agent in _queues.get(dest, []):
 		if other.s - _entry(dest.x, dest.y) < (car.length + other.length) * 0.5 + STOP_GAP:
 			return true
@@ -369,8 +379,8 @@ func _advance(car: Agent, dt: float) -> bool:
 	car.speed = clampf(car.speed + accel * dt, 0.0, car.max_speed)
 	car.s += minf(car.speed * dt, maxf(0.0, gap))
 	car.wait_time = car.wait_time + dt if blocked and car.speed < 0.3 else 0.0
-	var waiting_red := blocked and not Lanes.is_green(net, car.target, car.seg, sim_time)
-	car.stuck_time = car.stuck_time + dt if car.speed < 0.1 and not waiting_red else 0.0
+	var queued := leader != null or (blocked and car.route[car.step_idx + 1].x != car.seg)
+	car.stuck_time = car.stuck_time + dt if car.speed < 0.1 and not queued else 0.0
 	if car.stuck_time > 25.0:
 		return false
 	if car.s < car.cut or blocked:
@@ -406,8 +416,10 @@ func tick(dt: float) -> void:
 		_enqueue(car, car.lane)
 		if car.lat_t < 1.0:
 			_enqueue(car, car.lat_from)
-		if car.cut - car.s <= 18.0 and not Lanes.is_yield_arm(net, car.target, car.seg):
-			_priority[car.target] = true
+		if car.cut - car.s <= 18.0 and car.step_idx + 1 < car.route.size() and Lanes.traffic_control(net, car.target).control == "yield" and not Lanes.is_yield_arm(net, car.target, car.seg):
+			var edge := _edge(car.target, car.route[car.step_idx], car.route[car.step_idx + 1])
+			if edge != null:
+				_priority.get_or_add(car.target, []).append(edge)
 	var totals := {}
 	var survivors: Array[Agent] = []
 	for car: Agent in agents:

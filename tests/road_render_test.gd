@@ -460,5 +460,85 @@ func _cases() -> void:
 	app.do_action("undo")
 	check(app.net.segments.is_empty() and app.net.nodes.is_empty(), "T-01 undo restores blank map")
 
+	var grid: Button = app.toolbar.buttons.snap_grid
+	await process_frame
+	for step in 12:
+		if scroll.get_global_rect().encloses(grid.get_global_rect()):
+			break
+		var wheel := InputEventMouseButton.new()
+		wheel.position = scroll.get_global_rect().get_center()
+		wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+		for down in [true, false]:
+			wheel.pressed = down
+			root.push_input(wheel, true)
+		await process_frame
+	await RenderingServer.frame_post_draw
+	await process_frame
+	print("Snap toolbar scroll=", scroll.scroll_horizontal, " grid=", grid.get_global_rect())
+	check(scroll.get_global_rect().encloses(grid.get_global_rect()), "grid toggle reachable in road toolbar")
+	await _click(grid.get_global_rect().get_center())
+	cam(Vector3(0, 0, 52), 350, 0, 80)
+	app.pointer_at(cam3.unproject_position(Vector3(21, 0, -29)))
+	var snapped = app.tools.road.hover
+	check(grid.button_pressed and snapped.hint == "grid" and snapped.pos.distance_to(Vector3(24, 0, -32)) < 0.1, "grid button snaps a free start")
+	await shot(prefix + "_snap_grid")
+	var master: Button = app.toolbar.buttons.opt_snap
+	scroll.ensure_control_visible(master)
+	await process_frame
+	await _click(master.get_global_rect().get_center())
+	check(grid.disabled and grid.button_pressed and not app.toolbar.buttons.snap_geometry.disabled, "master remembers grid but leaves roads independent")
+	app.set_mode(1)
+	app.click_at(cam3.unproject_position(Vector3(-80, 0, 0)))
+	app.click_at(cam3.unproject_position(Vector3.ZERO))
+	app.pointer_at(cam3.unproject_position(Vector3(0, 0, 80)))
+	app.overlay.toast = ""
+	await RenderingServer.frame_post_draw
+	var redrawn := [false]
+	app.overlay.draw.connect(func(): redrawn[0] = true, CONNECT_ONE_SHOT)
+	app.rig.tilt_by(-0.5)
+	await RenderingServer.frame_post_draw
+	check(redrawn[0] and app.tools.road.points.size() == 2 and app.view._ghost.mesh != null, "camera tilt reprojects construction guides without losing the elbow")
+
+	for mode_name in ["mode_complex", "mode_arc"]:
+		app.do_action("new")
+		var mode_button: Button = app.toolbar.buttons[mode_name]
+		scroll.ensure_control_visible(mode_button)
+		await process_frame
+		await _click(mode_button.get_global_rect().get_center())
+		cam(Vector3.ZERO, 360, 0, 80)
+		var complex_mode: bool = mode_name == "mode_complex"
+		var controls := [Vector3(-100, 0, -48), Vector3(-16, 0, -48), Vector3(16, 0, 32)] if complex_mode else [Vector3(0, 0, -80), Vector3.ZERO]
+		for control in controls:
+			if not app.tools.road.points.is_empty():
+				app.pointer_at(cam3.unproject_position(control))
+				app.overlay.toast = ""
+				check(app.view._ghost.mesh != null if complex_mode else app.tools.road.guides.size() >= 32, mode_name + " reference preview")
+				await shot(prefix + "_" + mode_name + "_step" + str(app.tools.road.points.size() + 1))
+			app.click_at(cam3.unproject_position(control))
+		if not complex_mode:
+			for waypoint in [Vector3(80, 0, 0), Vector3(0, 0, 80), Vector3(-80, 0, 0)]:
+				app.pointer_at(cam3.unproject_position(waypoint))
+			await shot(prefix + "_arc270")
+			app.pointer_at(cam3.unproject_position(Vector3(0, 0, 80)))
+		var endpoint := Vector3(80, 0, 32) if complex_mode else Vector3(80, 0, 0)
+		app.pointer_at(cam3.unproject_position(endpoint))
+		app.overlay.toast = ""
+		check(mode_button.button_pressed and app.tools.road.plan != null and app.tools.road.plan.ok and app.view._ghost.mesh != null, mode_name + " toolbar and ghost")
+		await shot(prefix + "_" + mode_name)
+		app.click_at(cam3.unproject_position(endpoint))
+		check(not app.net.segments.is_empty(), mode_name + " built")
+	app.do_action("new")
+	app.set_mode(0)
+	app.click_at(cam3.unproject_position(Vector3(48, 0, 0)))
+	app.click_at(cam3.unproject_position(Vector3(112, 0, 0)))
+	app.secondary_at(Vector2.ZERO)
+	app.set_mode(4)
+	app.click_at(cam3.unproject_position(Vector3(0, 0, -80)))
+	app.click_at(cam3.unproject_position(Vector3.ZERO))
+	for point in [Vector3(-80, 0, 0), Vector3(0, 0, 80), Vector3(112, 0, 0)]:
+		app.pointer_at(cam3.unproject_position(point))
+	app.overlay.toast = ""
+	check(app.tools.road.plan.errors.has("arc_target") and app.view._ghost.mesh != null, "off circle long arc reference")
+	await shot(prefix + "_arc_reject")
 	print("render shots: ", shots)
 	print("view chunks ", app.view.chunk_count(), " entities ", app.view.entity_count(), " last rebuild ms ", app.view.stats.last_ms)

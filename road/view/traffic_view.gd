@@ -15,6 +15,8 @@ var _heat := MeshInstance3D.new()
 var _lights := MeshInstance3D.new()
 var _signals: Array[int] = []
 var _heat_time := -INF
+var _heat_batch: Batch
+var _heat_ends := {}
 var _light_time := -INF
 
 
@@ -44,6 +46,8 @@ func bind(network, traffic_sim) -> void:
 
 func _changed(_nodes, _segments) -> void:
 	_signals.clear()
+	_heat_batch = null
+	_heat_ends.clear()
 	_heat_time = -INF
 	_light_time = -INF
 	if net != null:
@@ -113,6 +117,19 @@ func sync() -> void:
 
 
 func _heatmap() -> ArrayMesh:
+	if _heat_batch == null:
+		_heat_batch = _heat_geometry()
+	var first := 0
+	for sid: int in _heat_ends:
+		var color := Color.from_hsv((1.0 - sim.congestion_of(sid)) / 3.0, 0.9, 0.98).srgb_to_linear()
+		var end: int = _heat_ends[sid]
+		for idx in range(first, end):
+			_heat_batch.colors[idx] = color
+		first = end
+	return _mesh(_heat_batch, Mat.mark())
+
+
+func _heat_geometry() -> Batch:
 	var batch := Batch.new()
 	for sid: int in net.segments:
 		var seg = net.segments[sid]
@@ -121,8 +138,6 @@ func _heatmap() -> ArrayMesh:
 		var end: float = lut.length - net.trim(sid, seg.b)
 		if end <= start:
 			continue
-		var value: float = sim.congestion_of(sid)
-		var color := Color.from_hsv((1.0 - value) / 3.0, 0.9, 0.98)
 		var frames := Mesher._frames(net, sid, lut, start, end)
 		var centers: PackedVector3Array = frames[0]
 		var rights: PackedVector3Array = frames[1]
@@ -138,8 +153,9 @@ func _heatmap() -> ArrayMesh:
 			var last := centers[idx] + lift
 			var side := rights[idx - 1] * width
 			var next := rights[idx] * width
-			batch.quad(first - side, first + side, last + next, last - next, color)
-	return _mesh(batch, Mat.mark())
+			batch.quad(first - side, first + side, last + next, last - next, Color.WHITE)
+		_heat_ends[sid] = batch.colors.size()
+	return batch
 
 
 func _signal_bars() -> ArrayMesh:

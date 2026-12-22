@@ -457,7 +457,7 @@ static func speed_limit(net, sid: int) -> float:
 	return maxf(5.0, net.profile_of(sid).speed / 3.6)
 
 
-static func find_route_weighted(net, from_seg: int, to_seg: int, from_dir := 1, allow_lane_change := true) -> Array:
+static func find_route_weighted(net, from_seg: int, to_seg: int, from_dir := 1, allow_lane_change := true, from_lane := -1) -> Array:
 	var route: Array[Vector2i] = []
 	if not net.segments.has(from_seg) or not net.segments.has(to_seg):
 		return route
@@ -467,7 +467,7 @@ static func find_route_weighted(net, from_seg: int, to_seg: int, from_dir := 1, 
 	var connections := {}
 	var lanes: Array = net.profile_of(from_seg).lanes
 	for idx: int in lanes.size():
-		if from_dir == 0 or lanes[idx].dir == from_dir:
+		if (from_lane < 0 or idx == from_lane) and (from_dir == 0 or lanes[idx].dir == from_dir):
 			var start := Vector2i(from_seg, idx)
 			costs[start] = net.lut(from_seg).length / speed_limit(net, from_seg)
 			frontier[start] = costs[start]

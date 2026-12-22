@@ -8,6 +8,9 @@ const Text = preload("res://road/core/text.gd")
 
 ## 错误码 → 中文提示（界面经 Lang.tr_text 翻译）。
 const MESSAGES := {
+	"arc_target": "目标不在本段圆弧上，改用四点过渡",
+	"arc_tangent": "断头不相切，请用四点过渡",
+	"zero_arm": "控制臂不能为零",
 	"too_short": "太短",
 	"slope": "坡度过大",
 	"angle": "角度过小",

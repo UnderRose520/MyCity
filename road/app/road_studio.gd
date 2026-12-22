@@ -58,6 +58,7 @@ func _ready() -> void:
 	_setup_scaling()
 	_build_world()
 	add_child(rig)
+	rig.view_changed.connect(overlay.queue_redraw)
 	view.name = "NetView"
 	add_child(view)
 	view.bind(net)
@@ -277,7 +278,7 @@ func _sync_ui() -> void:
 		toolbar.select("tool_" + current_name)
 	var active_prof: StringName = tools.roundabout.profile if current_name == "roundabout" else tools.road.profile
 	toolbar.select("profile_" + String(active_prof))
-	toolbar.select(["mode_straight", "mode_curve", "mode_free"][tools.road.mode])
+	toolbar.select(["mode_straight", "mode_curve", "mode_free", "mode_complex", "mode_arc"][tools.road.mode])
 	var active_elev: float = tools.road.elevation
 	if current_name == "roundabout":
 		active_elev = tools.roundabout.elevation
@@ -303,6 +304,10 @@ func _sync_ui() -> void:
 	toolbar.buttons.opt_heat.set_pressed_no_signal(traffic_view.show_congestion)
 	toolbar.buttons.opt_anarchy.set_pressed_no_signal(tools.road.anarchy)
 	toolbar.buttons.opt_snap.set_pressed_no_signal(snapper.snapping)
+	for option in snapper.options:
+		var toggle: Button = toolbar.buttons["snap_" + option]
+		toggle.set_pressed_no_signal(snapper.options[option])
+		toggle.disabled = option != "geometry" and not snapper.snapping
 	toolbar.buttons.opt_parallel.set_pressed_no_signal(tools.road.parallel)
 	var gap_idx := Tuning.PARALLEL_GAPS.find(tools.road.parallel_gap)
 	if gap_idx >= 0:
@@ -511,6 +516,8 @@ func _process(delta: float) -> void:
 
 func set_traffic(on: bool) -> void:
 	traffic.enabled = on
+	if not on:
+		traffic_view.show_congestion = false
 	traffic_view.sync()
 	_sync_ui()
 
@@ -533,6 +540,8 @@ func _on_option(name: String, on: bool) -> void:
 		return
 	if name == "snap":
 		snapper.snapping = on
+	elif snapper.options.has(name):
+		snapper.options[name] = on
 	elif name == "anarchy":
 		tools.road.anarchy = on
 		tools.roundabout.anarchy = on
@@ -566,6 +575,8 @@ func do_action(name: String) -> void:
 			if current != null:
 				current.deactivate()
 			net.clear()
+			traffic.clear()
+			traffic_view.sync()
 			set_tool("road")
 		"lang":
 			Lang.set_language("en" if Lang.code == "zh" else "zh")
@@ -593,6 +604,9 @@ func load_quick() -> bool:
 	if current != null:
 		current.deactivate()
 	var err := net.load_json(FileAccess.get_file_as_string(QUICK_SAVE))
+	if err == "":
+		traffic.clear()
+		traffic_view.sync()
 	overlay.show_toast(Text.t("已读取") if err == "" else Text.t("读取失败") + " " + err)
 	set_tool(current_name if current_name != "" else "road")
 	return err == ""

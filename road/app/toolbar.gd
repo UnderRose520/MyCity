@@ -25,6 +25,7 @@ signal template_action(name: String)
 signal action(name: String)
 
 const BTN := Vector2(48, 48)
+const SNAP_LABELS := {"geometry": "旧路", "angle": "角度", "length": "长度", "guides": "导向线", "grid": "网格"}
 const MORE := ["save", "load", "new", "lang", "classic"]
 const ELEV_LABELS := {"auto": "自动", "ground": "地面", "elevated": "高架", "bridge": "桥梁", "slope": "坡道", "tunnel": "隧道"}
 
@@ -128,6 +129,10 @@ func _build() -> void:
 	b_c.pressed.connect(func(): mode_selected.emit(1))
 	var b_f := _button(r, "mode_free", Text.t("自由"), "mode")
 	b_f.pressed.connect(func(): mode_selected.emit(2))
+	var complex_curve := _button(r, "mode_complex", Text.t("四点"), "mode")
+	complex_curve.pressed.connect(func(): mode_selected.emit(3))
+	var arc := _button(r, "mode_arc", Text.t("锁圆"), "mode")
+	arc.pressed.connect(func(): mode_selected.emit(4))
 	var sep_r := _sep(r)
 	var b_par := _button(r, "opt_parallel", Text.t("平行"), "", true)
 	b_par.toggled.connect(func(on): toggled_option.emit("parallel", on))
@@ -141,7 +146,7 @@ func _build() -> void:
 	gap_opt.item_selected.connect(func(i): parallel_gap_selected.emit(Tuning.PARALLEL_GAPS[i]))
 	buttons["opt_gap"] = gap_opt
 	r.add_child(gap_opt)
-	_road_only = [b_s, b_c, b_f, sep_r, b_par, gap_opt]
+	_road_only = [b_s, b_c, b_f, complex_curve, arc, sep_r, b_par, gap_opt]
 
 	# 环岛上下文
 	var b_rd := _button(r, "rad_down", "R−")
@@ -220,6 +225,10 @@ func _build() -> void:
 	var snap := _button(r, "opt_snap", Text.t("吸附"), "", true)
 	snap.button_pressed = true
 	snap.toggled.connect(func(on): toggled_option.emit("snap", on))
+	for option in SNAP_LABELS:
+		var toggle := _button(r, "snap_" + option, Text.t(SNAP_LABELS[option]), "", true)
+		toggle.toggled.connect(func(on): toggled_option.emit(option, on))
+		_road_only.append(toggle)
 	var anar := _button(r, "opt_anarchy", Text.t("无政府"), "", true)
 	anar.toggled.connect(func(on): toggled_option.emit("anarchy", on))
 	var sep_m := _sep(r)

@@ -69,6 +69,14 @@ func _draw() -> void:
 				continue
 			var color := Color("6fd3ff")
 			match m[1]:
+				"invalid":
+					color = Color("ff6b5e")
+				"center":
+					color = Color("ffd166")
+					draw_string(font, s + Vector2(10, -10), "C", HORIZONTAL_ALIGNMENT_LEFT, -1, 17, color)
+				"junction":
+					draw_arc(s, 14.0, 0.0, TAU, 32, Color("ffd166"), 3.0, true)
+					continue
 				"node":
 					color = Color("ffe066")
 				"segment":

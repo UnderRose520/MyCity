@@ -1,6 +1,8 @@
 extends Node3D
 ## CS 式镜头：焦点 + 朝向 + 俯仰 + 距离。见 docs/road/04 §2（CS-001 – CS-006）。
 
+signal view_changed
+
 const PITCH_MIN := deg_to_rad(20.0)
 const PITCH_MAX := deg_to_rad(85.0)
 const DIST_MIN := 15.0
@@ -17,7 +19,6 @@ var keyboard := true
 
 func _ready() -> void:
 	cam.fov = 50.0
-	cam.near = 0.5
 	cam.far = 12000.0
 	cam.current = true
 	add_child(cam)
@@ -27,8 +28,10 @@ func _ready() -> void:
 func apply() -> void:
 	pitch = clampf(pitch, PITCH_MIN, PITCH_MAX)
 	distance = clampf(distance, DIST_MIN, DIST_MAX)
+	cam.near = maxf(0.5, distance * 0.02)
 	var offset := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * distance
 	cam.global_transform = Transform3D(Basis.IDENTITY, focus + offset).looking_at(focus, Vector3.UP)
+	view_changed.emit()
 
 
 func ray(screen: Vector2) -> Array:

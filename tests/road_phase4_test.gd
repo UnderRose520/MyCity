@@ -13,6 +13,7 @@ const Studio = preload("res://road/app/road_studio.tscn")
 func _cases() -> void:
 	_weighted()
 	_signals()
+	_spillback()
 	_priority()
 	_change_lane()
 	_loop()
@@ -48,6 +49,22 @@ func _weighted() -> void:
 	check(fast in ids and back in ids and slow not in ids, "SIM-01 faster highway beats shorter street: " + str(ids))
 	check(not Lanes.find_route_weighted(net, src, slow).is_empty(), "street also reachable")
 	check(Lanes.find_route_weighted(net, dst, src).is_empty(), "one-way destination cannot route backwards")
+	var sim := Traffic.new()
+	sim.bind(net)
+	sim.enabled = true
+	sim.max_vehicles = 1
+	check(sim.spawn_direct(src, dst), "spawn on fast route")
+	sim.tick(0.1)
+	var car := sim.agents[0]
+	var station := car.s
+	net.begin("close highway")
+	net.remove_segment(fast)
+	net.commit()
+	check(car in sim.agents and car.s == station and car.route[1].x == slow and car.route[-1].x == dst, "retain car and destination via remaining street")
+	net.begin("close street")
+	net.remove_segment(slow)
+	net.commit()
+	check(sim.agent_count() == 0, "no route remains")
 
 
 func _signals() -> void:
@@ -119,7 +136,16 @@ func _signals() -> void:
 	check(arms[0] in phases[0] and arms[1] in phases[0], "TM-03 straight T pair leads phase order")
 	check(Lanes.is_yield_arm(net, nid, arms[2]) and not Lanes.is_yield_arm(net, nid, arms[0]) and not Lanes.is_yield_arm(net, nid, arms[1]), "equal-width T: stem alone yields")
 	check(_marks(net, nid) > auto_marks, "equal-width yield adds dashed stop bars")
-	check(sim.spawn_direct(arms[2], arms[0]) and sim.spawn_direct(arms[0], arms[1]), "yield pair")
+	check(sim.spawn_direct(arms[2], arms[0]) and sim.spawn_direct(arms[0], arms[1]), "independent yield pair")
+	sim.agents[0].s = sim.agents[0].cut - 12.0
+	sim.agents[1].s = sim.agents[1].cut - 15.0
+	var concurrent := false
+	for frame: int in 36:
+		sim.tick(0.1)
+		concurrent = concurrent or sim._occupied.get(nid, []).size() == 2
+	check(concurrent, "independent turn alongside priority traffic")
+	sim.clear()
+	check(sim.spawn_direct(arms[2], arms[0]) and sim.spawn_direct(arms[1], arms[0]), "merge conflict yield pair")
 	var side := sim.agents[0]
 	var priority := sim.agents[1]
 	side.s = side.cut - 5.0
@@ -131,6 +157,30 @@ func _signals() -> void:
 	net.remove_segment(arms[0])
 	net.commit()
 	check(sim.agent_count() == 0 and sim.congestion_of(arms[0]) == 0.0, "deleted segment invalidates both routes")
+
+
+func _spillback() -> void:
+	var net := Network.new()
+	var arms := _junction(net)
+	var nid: int = net.segments[arms[0]].b
+	net.begin("short approach")
+	net.set_node_override(nid, "traffic", {"control": "lights", "cycle": 120.0})
+	var joint := net.split_segment(arms[2], 0.72)
+	var upstream: int = net.nodes[joint].segments[0]
+	net.commit()
+	var sim := Traffic.new()
+	sim.bind(net)
+	sim.enabled = true
+	sim._spawn_delay = 100.0
+	var cars := []
+	for frame in 550:
+		if frame % 30 == 0 and cars.size() < 3 and sim.spawn_direct(upstream, arms[0]):
+			cars.append(sim.agents[-1])
+		sim.tick(0.1)
+	check(cars.size() == 3 and sim.agents == cars and sim.congestion_of(upstream) > 0.5, "spillback survives long red across segments")
+	for frame in 300:
+		sim.tick(0.1)
+	check(cars.all(func(car): return car.seg == arms[0]) and sim.congestion_of(upstream) == 0.0, "same queue drains through original exit")
 
 
 func _priority() -> void:
@@ -327,4 +377,5 @@ func _studio() -> void:
 	key.keycode = KEY_T
 	app._key(key)
 	check(not app.traffic.enabled and app.traffic_view._cars.multimesh.instance_count == 0, "T hides traffic")
+	check(not buttons.opt_heat.button_pressed and not app.traffic_view._heat.visible, "hidden heat is not toggled on")
 	app.free()

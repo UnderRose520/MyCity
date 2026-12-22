@@ -46,6 +46,24 @@ func road(net, a: Vector3, b: Vector3, profile := &"road_small") -> Plan:
 
 
 func _cases() -> void:
+	for degrees in [-120, -90, -45, 45, 90, 120]:
+		var turn := deg_to_rad(degrees)
+		var tip := Vector3(80, 0, 0).rotated(Vector3.DOWN, turn)
+		var curve := make(loose(Vector3(80, 0, 0)), loose(tip), &"road_small", Plan.Mode.CURVE)
+		curve.has_elbow = true
+		curve.elbow = Vector3(80, 0, 80 * tan(turn / 2))
+		var trial := Network.new()
+		check(Planner.build(trial, curve), "equal legs %d" % degrees)
+		var deviation := 0.0
+		for segment in trial.segments:
+			for index in 1001:
+				deviation = maxf(deviation, absf(trial.lut(segment).at_t(index / 1000.0).length() - 80))
+		print("Three-point ", degrees, " max radial m ", deviation)
+		check(deviation < (0.13 if absi(degrees) == 120 else 0.023), "near circle %d" % degrees)
+		var original_handle := curve.p1
+		for shift in [-0.01, 0.01]:
+			Planner.shape_curve(curve, curve.start.pos, tip + (tip - curve.elbow).normalized() * shift)
+			check(curve.p1.distance_to(original_handle) < 0.01, "continuous across equal legs")
 	# CS-010 + CS-060：直线与自动切分
 	var net := Network.new()
 	var p := road(net, Vector3(-125, 0, 0), Vector3(125, 0, 0))

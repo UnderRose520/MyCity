@@ -81,6 +81,10 @@ func _cases() -> void:
 	check(h7.hint == "" and absf(h7.pos.z - 1.2) < 0.2, "CS-026 snapping off ignores guides")
 	var h8: Anchor = probe.call(Vector3(81.0, 0, 0.5), 0.0, null, Vector3.ZERO, true)
 	check(h8.kind == Anchor.Kind.NODE and h8.node == b, "CS-026 snapping off keeps node snap")
+	snap.options.geometry = false
+	var beside: Anchor = probe.call(Vector3(81.0, 0, 0.5), 0.0, null, Vector3.ZERO, true)
+	check(beside.kind == Anchor.Kind.FREE and vnear(beside.pos, Vector3(81.0, 0, 0.5), 0.1), "roads toggle releases the same node target")
+	snap.options.geometry = true
 	snap.snapping = true
 
 	# 空地首条路（无 Shift）自动世界正交 90° + 8 m 长度吸附
@@ -88,6 +92,19 @@ func _cases() -> void:
 	var h_blank: Anchor = probe.call(Vector3(-135.0, 0, -198.5), 0.0, blank_start, Vector3.ZERO, true)
 	check(h_blank.hint == "length", "blank-map 90 deg + 8m snap hint=" + h_blank.hint)
 	check(vnear(h_blank.pos, Vector3(-136.0, 0, -200.0), 0.1), "blank-map snapped to world axis + 64m: " + str(h_blank.pos))
+	var oblique := Vector3(54, 0, 37)
+	snap.options.angle = false
+	snap.options.guides = false
+	var radial: Anchor = probe.call(blank_start.pos + oblique, 0.0, blank_start, Vector3.ZERO, true)
+	check(radial.hint == "length" and vnear(radial.pos, blank_start.pos + oblique.normalized() * 64, 0.1), "length works off-axis without changing bearing")
+	var origin := Anchor.free_at(Vector3(64, 0, -64))
+	var target := Vector3(160, 0, 0)
+	var rounded: Anchor = probe.call(target, 0.0, origin, Vector3.ZERO, true)
+	check(rounded.hint == "length" and rounded.guides.is_empty() and near(rounded.pos.distance_to(origin.pos), 112, 0.1), "only length rounds to 112 m")
+	snap.options.guides = true
+	var crossing: Anchor = probe.call(target, 0.0, origin, Vector3.ZERO, true)
+	check(crossing.hint == "guide2" and crossing.guides.size() == 2 and vnear(crossing.pos, target, 0.1), "guide intersection overrides rounded length and hint")
+	snap.options.angle = true
 
 	# 曲线第二步：以折点为枢轴 90° + 等长圆弧吸附
 	var elbow := Anchor.free_at(Vector3(-120, 0, -200))
@@ -128,6 +145,32 @@ func _cases() -> void:
 	var r_cross: Array = rig.ray(scr_cross)
 	var hit_top := snap.pick(r_cross[0], r_cross[1], scr_cross)
 	check(hit_top.x == 1 and hit_top.y == s_ov, "stacked pick prefers upper overpass closer to camera")
+	net.begin("lower junction under elevated segment")
+	var lower_node := net.split_segment(h2.seg, 0.5)
+	net.commit()
+	rig.pitch = deg_to_rad(80.0)
+	rig.apply()
+	var upper: Anchor = probe.call(Vector3(40, 12, 0), 12.0, null, Vector3.ZERO, true)
+	check(upper.seg == s_ov and near(upper.pos.y, 12, 0.01), "elevated segment beats the lower node in the same screen radius")
+	var lower: Anchor = probe.call(Vector3(40, 0, 0), 0.0, null, Vector3.ZERO, true)
+	check(lower.node == lower_node, "same-level node keeps priority")
+	var explicit: Anchor = probe.call(Vector3(80, 0, 0), 12.0, null, Vector3.ZERO, true)
+	check(explicit.node == b, "isolated ground endpoint remains reachable from elevation")
+	rig.focus = Vector3(0, 0, -300)
+	rig.pitch = deg_to_rad(85.0)
+	rig.distance = rig.get_viewport().get_visible_rect().size.y * 1.6
+	rig.apply()
+	net.begin("parallel carriageways")
+	var near_node := net.add_node(Vector3(0, 0, -282))
+	net.add_straight(near_node, net.add_node(Vector3(120, 0, -282)), &"highway")
+	var opposite := net.add_straight(net.add_node(Vector3(100, 0, -300)), net.add_node(Vector3(-100, 0, -300)), &"highway")
+	net.commit()
+	var across: Anchor = probe.call(Vector3(5, 0, -300), 0.0, null, Vector3.ZERO, true)
+	check(across.seg == opposite, "opposite carriageway node must not steal road center")
+	var along: Anchor = probe.call(Vector3(21, 0, -282), 0.0, null, Vector3.ZERO, true)
+	check(along.node == near_node, "same carriageway retains node priority")
+	var between: Anchor = probe.call(Vector3(5, 0, -291), 0.0, null, Vector3.ZERO, true)
+	check(between.node == near_node, "median retains node priority")
 
 	# 相机后方顶点不产生幽灵命中
 	rig.focus = Vector3(40, 0, 0)

@@ -3,7 +3,7 @@ extends RefCounted
 
 const Anchor = preload("res://road/build/anchor.gd")
 
-enum Mode { STRAIGHT, CURVE, FREEFORM }
+enum Mode { STRAIGHT, CURVE, FREEFORM, COMPLEX, ARC }
 
 ## ---- 输入
 var profile: StringName = &"road_small"
@@ -14,6 +14,10 @@ var end: Anchor
 ## 曲线模式的折点（世界坐标）
 var elbow := Vector3.ZERO
 var has_elbow := false
+var exit_handle := Vector3.ZERO
+var center := Vector3.ZERO
+var radius := 0.0
+var sweep := 0.0
 ## 自由曲线的起始方向（水平单位向量，零表示无）
 var start_dir := Vector3.ZERO
 var anarchy := false
@@ -38,6 +42,7 @@ var errors: Array = []
 var warnings: Array = []
 var length := 0.0
 var max_grade := 0.0
+var grade := 0.0
 ## 新路与起点处已有道路的最小夹角（度），没有已有道路时为 -1
 var start_angle := -1.0
 var new_segments := PackedInt32Array()
